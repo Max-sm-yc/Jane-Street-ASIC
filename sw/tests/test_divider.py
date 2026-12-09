@@ -56,12 +56,21 @@ def test_reset_first_tick_after_ceil():
 def test_setters_isa_widths():
     d = Divider()
     d.set_int(520)
-    d.set_frac(0x3FFF)  # 14-bit imm, top 8 bits used
+    d.set_frac(255)
     assert d.period == 520 * 256 + 255
-    d.set_frac(213 << 6)
+    d.set_frac(213)
     assert d.period == 520 * 256 + 213
     d.set_int(0x7FFF)
     with pytest.raises(ValueError):
         d.set_int(0x8000)
     with pytest.raises(ValueError):
-        d.set_frac(0x4000)
+        d.set_frac(0x100)
+
+
+def test_setters_keep_acc_then_tick_every_clk():
+    d = Divider(100, 0)
+    for _ in range(99):
+        assert d.step() is False
+    d.set_int(2)  # acc=99*256 >= new period 512
+    t = ticks(d, 120)
+    assert all(t[:98]) and not t[-1] and d.acc < d.period

@@ -137,11 +137,11 @@ Runtime mode switch. `sel` (`CfgSel`) selects the unit; `imm` is 14 bits. Layout
 
 | sel | Name | imm layout |
 |---|---|---|
-| 0 | CODER_TX | [3:0] mode: 0 NRZ, 1 NRZI, 2 MANCHESTER, 3 MANCHESTER_INV, 4 NRZI_STUFF (NRZI + 6-ones bit stuffing); 5-15 reserved. [4] invert output. [5] idle level. [9:6] stuff_len (0 = off; in mode 4 0 means 6). [10] diff (n = ~p; SE0 = both low). [13:11] 0 |
-| 1 | CODER_RX | [3:0] mode (same codes as CODER_TX). [4] invert input. [5] idle level (NRZI start). [9:6] stuff_len. [10] diff. [13:11] 0 |
+| 0 | CODER_TX | [3:0] mode: 0 NRZ, 1 NRZI, 2 MANCHESTER, 3 MANCHESTER_INV; 4-15 reserved. [4] invert output. [5] idle level. [9:6] stuff_len (0 = off; any mode; after stuff_len consecutive 1s a 0 is inserted). [10] diff (n = ~p; SE0 = both low). [13:11] 0 |
+| 1 | CODER_RX | [3:0] mode (same codes as CODER_TX). [4] invert input. [5] idle level (NRZI start). [9:6] stuff_len. [10] diff. [13:11] 0. After SE0 RX hunts: slots equal to idle give no bits; decoding resumes at the first slot differing from idle (NRZI reference = idle). In diff mode (1,1) is a line error (no bit, sticky line_err). |
 | 2 | CRC_CTL | [0] bank: 0 = `crc_a`, 1 = `crc_b`. [13:1] reserved, must be 0 |
 | 3 | RESYNC | [3:0] max phase correction per edge in ticks (0 disables). [4] hard_sync_on_first_edge. [13:5] 0 |
-| 4 | DIV_FRAC | [13:0] fractional clock divider = imm / 2^14 (added to SET DIV integer part) |
+| 4 | DIV_FRAC | [7:0] fraction = imm / 256 (added to SET DIV integer part). [13:8] reserved, must be 0. Setters do not reset the accumulator: after lowering the period the divider ticks every clk until acc < period (acc falls by period-256 per clk) |
 
 CRC_CTL only selects the active bank. The bank switch takes effect on the next bit. It does not reset the CRC register; CRC RESET loads the active bank's `init`. Width, poly, refin, refout, xorout and residue come only from the host-loaded bank and cannot be changed at runtime.
 

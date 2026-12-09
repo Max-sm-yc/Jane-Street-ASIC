@@ -9,14 +9,14 @@ acc = period//2, and that clk never ticks. The next tick then lands about
 half a period later (mid-bit).
 
 ISA mapping: SET DIV writes the 15-bit integer part (``set_int``). CFG
-DIV_FRAC carries a 14-bit fraction (imm/2^14); the divider keeps only the top
-8 bits (``set_frac``: frac8 = imm >> 6). Setters do not touch ``acc``; if a
-smaller period leaves acc >= period, the following clks tick until acc drops
-below period (one tick per clk).
+DIV_FRAC imm[7:0] is the fraction (``set_frac``, 0..255). Setters do not touch ``acc``; if a
+smaller period leaves acc >= period, every clk ticks until acc < period; acc
+falls by (period - 256) per clk, so with period <= 256 it ticks every clk
+anyway.
 """
 
 INT_MAX = 0x7FFF
-FRAC_IMM_MAX = 0x3FFF
+FRAC_IMM_MAX = 0xFF
 
 
 class Divider:
@@ -36,10 +36,10 @@ class Divider:
         self.int_part = v
 
     def set_frac(self, v: int) -> None:
-        """CFG DIV_FRAC: 14-bit imm (v/2^14); top 8 bits are kept."""
+        """CFG DIV_FRAC: 8-bit fraction v/256."""
         if not 0 <= v <= FRAC_IMM_MAX:
-            raise ValueError("DIV_FRAC is 14 bits")
-        self.frac = v >> 6
+            raise ValueError("DIV_FRAC is 8 bits")
+        self.frac = v
 
     @property
     def period(self) -> int:

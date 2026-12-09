@@ -33,10 +33,10 @@ def _rand_instr(rng: random.Random, op: Op) -> Instr:
         args["wait"] = 0 if args["clr"] else args["wait"]
     elif op is Op.CFG:
         sel = args["sel"] = rng.randrange(5)
-        masks = {0: 0x7FF, 1: 0x7FF, 2: 0x1, 3: 0x1F, 4: 0x3FFF}
+        masks = {0: 0x7FF, 1: 0x7FF, 2: 0x1, 3: 0x1F, 4: 0xFF}
         imm = rng.randrange(masks[sel] + 1)
         if sel in (0, 1):
-            imm = (imm & ~15) | rng.randrange(5)
+            imm = (imm & ~15) | rng.randrange(4)
         args["imm"] = imm
     if "alt" in args:
         args["alt"] = rng.randrange(IMEM_DEPTH)
@@ -137,6 +137,7 @@ def test_reserved_encodings_raise_decode_passes():
         (Op.CFG, dict(sel=5, imm=0)),
         (Op.CFG, dict(sel=15, imm=0)),
         (Op.CFG, dict(sel=CfgSel.CODER_TX, imm=5)),
+        (Op.CFG, dict(sel=CfgSel.CODER_TX, imm=4)),
         (Op.CFG, dict(sel=CfgSel.CODER_RX, imm=15)),
         (Op.CFG, dict(sel=CfgSel.CRC_CTL, imm=2)),
     ]
@@ -162,8 +163,9 @@ def test_cfg_undefined_imm_bits_raise():
     _bad(Op.CFG, sel=CfgSel.CRC_CTL, imm=1 << 7)
     encode(Instr(Op.CFG, args=dict(sel=CfgSel.CRC_CTL, imm=1)))
     _bad(Op.CFG, sel=CfgSel.RESYNC, imm=1 << 5)
-    encode(Instr(Op.CFG, args=dict(sel=CfgSel.DIV_FRAC, imm=0x3FFF)))
-    encode(Instr(Op.CFG, args=dict(sel=CfgSel.CODER_TX, imm=0x7FF & ~0xF | 4)))
+    encode(Instr(Op.CFG, args=dict(sel=CfgSel.DIV_FRAC, imm=0xFF)))
+    _bad(Op.CFG, sel=CfgSel.DIV_FRAC, imm=0x100)
+    encode(Instr(Op.CFG, args=dict(sel=CfgSel.CODER_TX, imm=0x7FF & ~0xF | 3)))
 
 
 def test_wait_alt_range_and_edge_ok():

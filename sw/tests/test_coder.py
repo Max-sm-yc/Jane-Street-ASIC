@@ -30,11 +30,10 @@ def rx_run(cfg, pins):
 
 
 def all_cfgs():
-    for enc, inv, diff, ioutv, idle, sl in itertools.product(
-        Enc, (False, True), (False, True), (False, True), (0, 1), (0, 1, 3, 6, 15)
+    encs = [(Enc.NRZ, False), (Enc.NRZI, False), (Enc.MANCH, False), (Enc.MANCH, True)]
+    for (enc, inv), diff, ioutv, idle, sl in itertools.product(
+        encs, (False, True), (False, True), (0, 1), (0, 1, 3, 6, 15)
     ):
-        if inv and enc is not Enc.MANCH:
-            continue
         yield CoderConfig(sl, enc, inv, diff, ioutv, idle)
 
 
@@ -103,8 +102,35 @@ def test_usb_eop_and_idle():
     rx = RxCoder(USB)
     assert rx.step(*K) == 0
     assert rx.step(*SE0) is None and rx.se0
-    rx.step(*J)  # idle J after EOP; resets NRZI ref to J
-    assert not rx.se0
+    assert rx.step(*J) is None and not rx.se0  # idle-hunt: no spurious bit
+    assert rx.step(*J) is None
+    assert rx.step(*K) == 0  # first non-idle slot, NRZI ref = idle J
+    assert rx.step(*K) == 1
+
+
+def test_rx_diff_line_err():
+    rx = RxCoder(USB)
+    assert rx.step(1, 1) is None and rx.line_err and not rx.se0
+    assert rx.step(*K) == 0 and rx.line_err
+    rx.clear_line_err()
+    assert not rx.line_err
+
+
+def test_manchester_stuff_slot_follows_second_half():
+    cfg = CoderConfig(stuff_len=3, enc=Enc.MANCH)
+    tx = TxCoder(cfg)
+    seq = []
+    for b in [1, 1, 1]:
+        seq.append((tx.need_bit, tx.step(b)))
+        seq.append((tx.need_bit, tx.step(None)))
+    assert [x[0] for x in seq] == [True, False] * 3
+    assert not tx.need_bit  # stuff slot pending
+    seq = [(tx.need_bit, tx.step(1)), (tx.need_bit, tx.step(1))]
+    assert [x[1] for x in seq] == [(1, 0), (0, 0)]  # stuffed 0, input ignored
+    assert [x[0] for x in seq] == [False, False]
+    assert tx.need_bit
+    got, rx = rx_run(cfg, tx_run(cfg, [1, 1, 1, 0, 1]))
+    assert got == [1, 1, 1, 0, 1]
 
 
 def test_rx_se0_only_in_diff():
@@ -127,14 +153,14 @@ def test_cfg_isa_layout():
     assert f(1).enc is Enc.NRZI and f(1).stuff_len == 0
     assert f(2).enc is Enc.MANCH and not f(2).manch_inv
     assert f(3).enc is Enc.MANCH and f(3).manch_inv
-    c = f(4)
-    assert c.enc is Enc.NRZI and c.stuff_len == 6
     assert f(1 | 1 << 4).invert and f(1 << 5).idle == 1
     assert f(1 | 9 << 6).stuff_len == 9 and f(1 << 10).diff
-    assert CoderConfig(6, Enc.NRZI).to_cfg() == 4
-    for bad in (5, 15, 1 << 11):
+    assert CoderConfig(6, Enc.NRZI).to_cfg() == 1 | 6 << 6
+    for bad in (4, 5, 15, 1 << 11):
         with pytest.raises(ValueError):
             f(bad)
+    with pytest.raises(ValueError):
+        CoderConfig(enc=Enc.NRZI, manch_inv=True)
     assert CFG_IMM_MASK[CfgSel.CODER_TX] == CFG_IMM_MASK[CfgSel.CODER_RX] == 0x7FF
 
 
