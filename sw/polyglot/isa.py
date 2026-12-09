@@ -239,7 +239,7 @@ CFG_IMM_MASK = {
 }
 
 
-def _check_reserved(i: Instr) -> None:
+def check_reserved(i: Instr) -> None:
     """Raise ValueError for reserved encodings (decode returns them as-is)."""
     a = i.args
     if i.op is Op.JMP and a["cond"] > MAX_COND:
@@ -274,7 +274,7 @@ def encode(i: Instr) -> int:
         v = _check(f"{i.op.name}.{name}", i.args[name], width, limit)
         operand = (operand << width) | v
         total += width
-    _check_reserved(i)
+    check_reserved(i)
     operand <<= OPERAND_BITS - total
     return (int(i.op) << 27) | (i.delay << 22) | (i.side << 18) | operand
 

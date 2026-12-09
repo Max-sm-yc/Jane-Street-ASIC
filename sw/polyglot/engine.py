@@ -14,8 +14,9 @@ from dataclasses import dataclass, field
 from .coder import CoderConfig
 from .crc import CRC5_USB, CRC16_USB, Crc, CrcConfig
 from .divider import Divider
+from .engine_line import LinePort
 from .isa import (IMEM_DEPTH, CfgSel, Cond, CrcOp, InSrc, Instr, MovOp, MovReg,
-                  OutDst, SetDst, WaitSrc, _check_reserved, decode)
+                  OutDst, SetDst, WaitSrc, check_reserved, decode)
 
 M32 = 0xFFFFFFFF
 FIFO_DEPTH = 4
@@ -105,31 +106,46 @@ class Engine:
         for crc in self._crcs:
             crc.reset()
         self.crc_en = False
-        self.flags = dict(overflow=False, line_ovf=False, stuff_err=False,
-                          line_err=False, line_unf=False)
-        # CFG state (stored only in P6a)
-        self.coder_tx_imm = c.coder_tx.to_cfg()
-        self.coder_rx_imm = c.coder_rx.to_cfg()
-        self.line_tx_en = self.force_se0 = self.line_rx_en = False
+        self.line = LinePort(c.coder_tx.to_cfg(), c.coder_rx.to_cfg())
+        self.flags = self.line.flags
+        self.flags["overflow"] = False
         self.resync_imm = c.resync
-        # P6b stub state with idle values
-        self.ltx_cnt = 0
-        self.lrx_cnt = 0
-        self.ltx_busy = False
-        self.se0 = False
 
-    # -- derived state -------------------------------------------------
+    # -- derived state ---------------------------------------------------
+    ltx_cnt = property(lambda self: self.line.ltx_cnt)
+    lrx_cnt = property(lambda self: self.line.lrx_cnt)
+    se0 = property(lambda self: self.line.se0)
+    line_tx_en = property(lambda self: self.line.tx_en)
+    force_se0 = property(lambda self: self.line.force_se0)
+    line_rx_en = property(lambda self: self.line.rx_en)
+    coder_tx_imm = property(lambda self: self.line.tx_imm)
+    coder_rx_imm = property(lambda self: self.line.rx_imm)
     @property
     def crc(self) -> Crc:
         return self._crcs[self.crc_bank]
 
+    def _line_mask(self) -> int:
+        if not self.line.tx_en:
+            return 0
+        c = self.cfg
+        m = 1 << c.out_base
+        if self.line.diff:
+            m |= 1 << ((c.out_base + 1) % NPINS)
+        return m
+
     @property
     def pins_out(self) -> int:
-        return (self._out & ~self._smask & 0xFFFF) | (self._side_pins if self._side_on else 0)
+        v = (self._out & ~self._smask & 0xFFFF) | (self._side_pins if self._side_on else 0)
+        lm = self._line_mask()
+        if lm:
+            p, n = self.line.out
+            c = self.cfg
+            v = (v & ~lm) | p << c.out_base | (n << ((c.out_base + 1) % NPINS) if self.line.diff else 0)
+        return v
 
     @property
     def pins_oe(self) -> int:
-        return self._oe | (self._smask if self._side_on else 0)
+        return self._oe | (self._smask if self._side_on else 0) | self._line_mask()
 
     def snapshot(self) -> dict:
         return dict(
@@ -140,6 +156,15 @@ class Engine:
             crc_reg=self.crc.raw, acc=self.divider.acc,
             tx_fifo=tuple(self.tx_fifo), rx_fifo=tuple(self.rx_fifo),
             flags=dict(self.flags),
+            irq_set=self.irq_set, irq_clr=self.irq_clr,
+            matchv=self.matchv, matchm=self.matchm,
+            crc_en=self.crc_en, crc_bank=self.crc_bank,
+            side_on=self._side_on, side_pins=self._side_pins,
+            coder_tx_imm=self.coder_tx_imm, coder_rx_imm=self.coder_rx_imm,
+            resync_imm=self.resync_imm, line_tx_en=self.line_tx_en,
+            force_se0=self.force_se0, line_rx_en=self.line_rx_en,
+            running=self.running, div_int=self.divider.int_part,
+            div_frac=self.divider.frac, **self.line.state(),
         )
 
     # -- clock -----------------------------------------------------------
@@ -147,8 +172,14 @@ class Engine:
         self.irq_set = self.irq_clr = 0
         if not self.running:
             return
-        if self.divider.step():
-            self._tick(pins_in & 0xFFFF, irq & 0xFF)
+        pins_in &= 0xFFFF
+        ln = self.line
+        cur = pins_in >> self.cfg.in_base & 1
+        edge = cur != ln.rs_prev
+        ln.rs_prev = cur
+        resync = (edge and self.resync_imm & 15 and ln.rx_en and not ln.tx_en)
+        if self.divider.step(resync_edge=bool(resync)):
+            self._tick(pins_in, irq & 0xFF)
 
     def _tick(self, pins: int, irq: int) -> None:
         self._tmr_written = False
@@ -156,13 +187,20 @@ class Engine:
             self.delay_left -= 1
         else:
             self._exec(pins, irq)
+        ln = self.line
+        ln.tx_tick()
+        b = ln.rx_tick(pins >> self.cfg.in_base & 1,
+                       pins >> ((self.cfg.in_base + 1) % NPINS) & 1)
+        if b is not None and self.crc_en:
+            self.crc.feed_bit(b)
+        ln.prev_in = pins >> self.cfg.in_base & 1
         if self.tmr and not self._tmr_written:
             self.tmr -= 1
 
     def _exec(self, pins: int, irq: int) -> None:
         try:
             i = decode(self.imem[self.pc])
-            _check_reserved(i)
+            check_reserved(i)
         except ValueError as e:
             raise IllegalInstruction(f"pc={self.pc}: {e}") from None
         sc = self.cfg.side_count
@@ -228,7 +266,7 @@ class Engine:
                 Cond.CRC_OK: self.crc.ok(), Cond.NOT_CRC_OK: not self.crc.ok(),
                 Cond.SE0: self.se0, Cond.STUFF_ERR: self.flags["stuff_err"],
                 Cond.TMR_Z: self.tmr == 0, Cond.IRQ_SET: irq != 0,
-                Cond.LTX_EMPTY: self.ltx_cnt == 0 and not self.ltx_busy,
+                Cond.LTX_EMPTY: self.line.tx_empty(),
                 Cond.LRX_AVAIL: self.lrx_cnt > 0,
             }[c]
         return a["target"] if t else self._next
@@ -236,14 +274,14 @@ class Engine:
     def _op_wait(self, i: Instr, pins: int, irq: int):
         a = i.args
         src, idx, pol = a["src"], a["idx"], a["pol"]
-        if src == WaitSrc.PIN:
+        if src == WaitSrc.EDGE:
+            lvl = self.line.edge(pins >> self.cfg.in_base & 1)[idx]
+        elif src == WaitSrc.PIN:
             lvl = pins >> ((self.cfg.in_base + idx) % NPINS) & 1
         elif src == WaitSrc.GPIO:
             lvl = pins >> (idx % NPINS) & 1
-        elif src == WaitSrc.IRQ:
-            lvl = irq >> idx & 1
         else:
-            raise NotImplementedError("P6b")
+            lvl = irq >> idx & 1
         if lvl == pol:
             if src == WaitSrc.IRQ and pol:
                 self.irq_clr |= 1 << idx
@@ -267,26 +305,33 @@ class Engine:
     def _op_in(self, i: Instr, pins: int, irq: int):
         src, n = i.args["src"], i.args["count"] or 32
         if src == InSrc.LINE:
-            raise NotImplementedError("P6b")
-        v = {InSrc.PINS: lambda: self._gather(pins, self.cfg.in_base, 32),
+            if self.line.lrx_cnt < n:
+                return None
+            bits = self.line.lrx[:n]
+            v = sum(b << (k if self.cfg.in_shift_right else n - 1 - k)
+                    for k, b in enumerate(bits))
+        else:
+            v = {InSrc.PINS: lambda: self._gather(pins, self.cfg.in_base, 32),
              InSrc.X: lambda: self.x, InSrc.Y: lambda: self.y,
              InSrc.NULL: lambda: 0, InSrc.ISR: lambda: self.isr,
              InSrc.OSR: lambda: self.osr,
-             InSrc.CRC: lambda: self.crc.value()}[InSrc(src)]()
+                 InSrc.CRC: lambda: self.crc.value()}[InSrc(src)]()
         cfg = self.cfg
         full = len(self.rx_fifo) >= FIFO_DEPTH
         if cfg.autopush and full and min(32, self.isr_cnt + n) >= cfg.push_thresh:
             return None  # stall before the IN takes effect; retried
         self._shift_in(v & _mask(n), n)
+        if src == InSrc.LINE:
+            del self.line.lrx[:n]
         if cfg.autopush and self.isr_cnt >= cfg.push_thresh:
             self._push()
         return self._next
 
     def _op_out(self, i: Instr, pins: int, irq: int):
         dst, n = i.args["dst"], i.args["count"] or 32
-        if dst == OutDst.LINE:
-            raise NotImplementedError("P6b")
         cfg = self.cfg
+        if dst == OutDst.LINE and self.line.ltx_cnt + n > 32:
+            return None
         if cfg.autopull and self.osr_cnt >= cfg.pull_thresh:
             if not self.tx_fifo:
                 return None
@@ -300,7 +345,10 @@ class Engine:
             self.osr = (self.osr << n) & M32
         self.osr_cnt = min(32, self.osr_cnt + n)
         npc = self._next
-        if dst == OutDst.PINS:
+        if dst == OutDst.LINE:
+            self._line_push([(v >> (k if cfg.out_shift_right else n - 1 - k)) & 1
+                             for k in range(n)])
+        elif dst == OutDst.PINS:
             self._write_pins(v, cfg.out_base, cfg.out_count, False)
         elif dst == OutDst.PINDIRS:
             self._write_pins(v, cfg.out_base, cfg.out_count, True)
@@ -313,6 +361,12 @@ class Engine:
         elif dst == OutDst.ISR:
             self.isr, self.isr_cnt = v, n
         return npc
+
+    def _line_push(self, bits: list[int]) -> None:
+        self.line.ltx.extend(bits)
+        if self.crc_en:
+            for b in bits:
+                self.crc.feed_bit(b)
 
     def _op_pushpull(self, i: Instr, pins: int, irq: int):
         a, cfg = i.args, self.cfg
@@ -407,13 +461,9 @@ class Engine:
     def _op_cfg(self, i: Instr, pins: int, irq: int):
         sel, imm = i.args["sel"], i.args["imm"]
         if sel == CfgSel.CODER_TX:
-            self.coder_tx_imm = imm & 0x7FF
-            self.line_tx_en = bool(imm >> 11 & 1)
-            self.force_se0 = bool(imm >> 12 & 1)
+            self.line.set_tx(imm)
         elif sel == CfgSel.CODER_RX:
-            self.coder_rx_imm = imm & 0x7FF
-            self.line_rx_en = bool(imm >> 11 & 1)
-            self.flags["stuff_err"] = False
+            self.line.set_rx(imm)
         elif sel == CfgSel.CRC_CTL:
             old = self.crc
             self.crc_bank = imm & 1
@@ -432,8 +482,14 @@ class Engine:
             self.crc_en = True
         elif op == CrcOp.DISABLE:
             self.crc_en = False
-        else:
-            raise NotImplementedError("P6b")
+        else:  # EMIT: value() bits in wire order, not fed to the CRC
+            w = self.crc.cfg.width
+            if self.line.ltx_cnt + w > 32:
+                return None
+            v = self.crc.value()
+            bits = [(v >> (k if self.crc.cfg.refin else w - 1 - k)) & 1
+                    for k in range(w)]
+            self.line.ltx.extend(bits)
         return self._next
 
     def _op_jtab(self, i: Instr, pins: int, irq: int):

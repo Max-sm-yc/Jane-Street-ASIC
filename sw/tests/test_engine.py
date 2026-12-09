@@ -30,16 +30,28 @@ def setx(v, **kw):
 
 def test_reset_defines_all_state():
     e = eng([])
-    s = e.snapshot()
-    assert s == dict(
+    assert e.snapshot() == dict(
         pc=0, x=0, y=0, isr=0, osr=0, isr_cnt=0, osr_cnt=32, tmr=0,
         pins_out=0, pins_oe=0, stalled=False, delay_left=0, ltx_cnt=0,
         lrx_cnt=0, crc_reg=CRC16_USB.init, acc=0, tx_fifo=(), rx_fifo=(),
         flags=dict(overflow=False, line_ovf=False, stuff_err=False,
-                   line_err=False, line_unf=False))
-    assert e.irq_set == 0 and e.irq_clr == 0
-    # stub conds idle values
-    assert e.se0 is False and e.ltx_cnt == 0 and e.lrx_cnt == 0
+                   line_err=False, line_unf=False),
+        irq_set=0, irq_clr=0, matchv=0, matchm=0, crc_en=False, crc_bank=0,
+        side_on=False, side_pins=0, coder_tx_imm=0, coder_rx_imm=0,
+        resync_imm=0, line_tx_en=False, force_se0=False, line_rx_en=False,
+        running=True, div_int=1, div_frac=0, ltx_buf=(), lrx_buf=(),
+        tx_sent=False, line_out=(0, 0), prev_in=0, rs_prev=0,
+        tx_state=(0, 0, 0, 0, 0), rx_state=(0, 0, 0, 0, 1, 0))
+    # coder config from EngineConfig shows up in reset state
+    e = eng([], coder_tx=CoderConfig(6, Enc.NRZI, diff=True, idle=1),
+            coder_rx=CoderConfig(6, Enc.NRZI, diff=True, idle=1), resync=1)
+    s = e.snapshot()
+    assert s["coder_tx_imm"] == 1 | 6 << 6 | 1 << 10 | 1 << 5
+    assert s["tx_state"][0] == 1 and s["rx_state"][0] == 1 and s["resync_imm"] == 1
+    # reset() restores everything
+    e.x, e.pc = 5, 3
+    e.reset()
+    assert e.x == 0 and e.pc == 0
 
 
 def test_not_running_does_nothing():
@@ -376,7 +388,7 @@ def test_wait_pin_gpio_irq():
     assert e.pc == 1 and not e.stalled
     e = eng([I(Op.WAIT, pol=0, src=WaitSrc.GPIO, idx=9)], in_base=3)
     run(e, 1, pins=1 << 9)
-    assert e.pc == 0
+    assert e.pc == 0 and e.stalled
     run(e, 1, pins=0)
     assert e.pc == 1
     e = eng([I(Op.WAIT, pol=1, src=WaitSrc.IRQ, idx=5)])
@@ -508,15 +520,6 @@ def test_in_crc():
     assert e.isr == e.crc.value()
 
 
-@pytest.mark.parametrize("i", [
-    I(Op.IN, src=6, count=1), I(Op.OUT, dst=OutDst.LINE, count=1),
-    I(Op.CRC, op=CrcOp.EMIT), I(Op.WAIT, src=WaitSrc.EDGE, idx=0)])
-def test_line_paths_not_implemented(i):
-    e = eng([i])
-    with pytest.raises(NotImplementedError, match="P6b"):
-        run(e, 1)
-
-
 def test_illegal_instruction():
     bad = [
         (Op.JMP, dict(cond=20)),
@@ -599,3 +602,14 @@ def test_timing_1_plus_delay():
             if clks % div == 0:
                 ticks += 1
         assert ticks == total + 1  # sentinel executed on tick total+1
+
+
+def test_set_div_zero_ticks_every_clk():
+    e = eng([I(Op.SET, dst=SetDst.DIV, imm=0)] + [setx(i) for i in range(1, 6)],
+            div_int=3)
+    for _ in range(3):
+        e.step(0, 0)
+    assert e.divider.int_part == 0 and e.x == 0  # SET DIV executed on clk 3
+    for k in range(1, 6):
+        e.step(0, 0)
+        assert e.x == k  # one instruction per clk from now on
