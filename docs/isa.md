@@ -39,7 +39,7 @@ Per-engine `EngineConfig` fields used by instructions:
 
 ## Reserved encodings
 
-Reserved: JMP cond >= 20; WAIT src=EDGE with idx > 2; WAIT src=IRQ with idx > 7; MOV op=3; IRQ with clr=1 and wait=1; CFG sel 5-15; CFG coder mode 5-15 (CODER_TX/CODER_RX); any CFG imm bit not defined for its sel.
+Reserved: JMP cond >= 20; WAIT src=EDGE with idx > 2; WAIT src=IRQ with idx > 7; MOV op=3; IRQ with clr=1 and wait=1; CFG sel 5-15; CFG coder mode 4-15 (CODER_TX/CODER_RX); any CFG imm bit not defined for its sel.
 
 Golden model raises IllegalInstruction; hardware behavior undefined; the assembler never emits them. `encode` raises `ValueError`; `decode` returns them as-is.
 
@@ -114,7 +114,7 @@ OUT shifts `count` bits out of OSR to `dst` (`OutDst`: PINS, X, Y, NULL, PINDIRS
 
 LINE is the line-coder bit port.
 
-CRC updates only on bits passing through LINE (IN LINE / OUT LINE), never on other IN/OUT, and only while CRC is enabled.
+CRC updates only while CRC is enabled and only on line data bits, never on other IN/OUT: TX bits as they enter the TX line buffer at OUT LINE, RX bits as the RX coder decodes them (not at IN LINE). See "Engine model: LINE port" for the exact tap points.
 
 ### PUSHPULL
 `dir`=0 PUSH, `dir`=1 PULL. `if_fullempty`: PUSH only if `isr_cnt >= push_thresh` / PULL only if `osr_cnt >= pull_thresh`; otherwise no-op. `block`: stall until the FIFO has room (PUSH) or data (PULL).
@@ -148,7 +148,7 @@ Runtime mode switch. `sel` (`CfgSel`) selects the unit; `imm` is 14 bits. Layout
 CRC_CTL only selects the active bank. The bank switch takes effect on the next bit. It does not reset the CRC register; CRC RESET loads the active bank's `init`. Width, poly, refin, refout, xorout and residue come only from the host-loaded bank and cannot be changed at runtime.
 
 ### CRC
-`op` (`CrcOp`): 0 RESET (load the active bank's `init`), 1 ENABLE (CRC register updates, with the active bank's parameters, on each bit passing through LINE), 2 DISABLE, 3 EMIT (shift the CRC register out via the line port as the next bits to transmit).
+`op` (`CrcOp`): 0 RESET (load the active bank's `init`), 1 ENABLE (CRC register updates, with the active bank's parameters, on each line data bit at the tap points in "Engine model: LINE port"), 2 DISABLE, 3 EMIT (shift the CRC register out via the line port as the next bits to transmit).
 
 ### JTAB
 `pc = (base + ISR[lo+width-1:lo]) mod IMEM_DEPTH`. `width` raw 0-7; 0 means 8. `lo` 0-31; bits beyond ISR bit 31 read as 0. Used for table dispatch on a received symbol.
@@ -230,7 +230,7 @@ The golden model is the cycle-accurate spec. The RTL is compared against `Engine
 - MOV to ISR sets `isr_cnt = 0`; MOV to OSR sets `osr_cnt = 0` (PIO).
 - OUT PINS/PINDIRS write only the low `out_count` bits of the shifted value; SET PINS/PINDIRS the low `set_count` bits of imm. Counts are 0-16, bases 0-15.
 - OUT/MOV to PC takes the value mod 256 and does not add 1; delay still applies.
-- Side-set OE: side pins have OE forced to 1 once any instruction has set side (side-set may not drive a pin whose direction was never set by SET PINDIRS; this is the chosen behaviour).
+- Side-set OE: once any instruction has applied side-set, the side pins have OE forced to 1 and drive the side value, regardless of SET/OUT PINDIRS.
 - Non-running engines ignore the divider as well.
 - The hidden registers MATCHV, MATCHM, CRC enable and the coder-config/resync immediates are not in `snapshot()`; the contract keys above are fixed.
 - STUB state for P6b: JMP SE0 reads a stub `se0` (false), STUFF_ERR reads `flags["stuff_err"]`, LTX_EMPTY is true and LRX_AVAIL false while `ltx_cnt`/`lrx_cnt` are 0.

@@ -129,7 +129,7 @@ def test_alu_ops():
     run(e, 2)
     assert e.x == ((15 ^ 0xFF) & 0xF0) | 3
     run(e, 1)
-    assert e.x == (e.x - 0) & M32 and e.x == (0xF3 - ((5 - 20) & M32)) & M32
+    assert e.x == (0xF3 - ((5 - 20) & M32)) & M32
 
 
 def test_in_out_shift_directions():
@@ -352,7 +352,12 @@ def test_side_set_priority_over_pins():
              I(Op.SET, dst=SetDst.PINS, imm=0b1111, side=0b01)],
             side_count=1, side_base=1, set_base=0, set_count=4)
     run(e, 2)
-    # pin1 owned by side-set (=1 here, oe forced), SET PINS cannot change it
+    # pin1 owned by side-set (=1, OE forced) even though PINDIRS wrote 0
+    assert e.pins_out == 0b1111 and e.pins_oe == 0b0010
+    e = eng([I(Op.SET, dst=SetDst.PINDIRS, imm=0b1111, side=0)],
+            side_count=1, side_base=1, set_base=0, set_count=4)
+    run(e, 1)
+    assert e.pins_oe == 0b1111
     e = eng([I(Op.SET, dst=SetDst.PINS, imm=0b1111, side=0)],
             side_count=1, side_base=1, set_base=0, set_count=4)
     run(e, 1)
