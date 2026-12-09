@@ -267,6 +267,7 @@ class Engine:
                 Cond.SE0: self.se0, Cond.STUFF_ERR: self.flags["stuff_err"],
                 Cond.TMR_Z: self.tmr == 0, Cond.IRQ_SET: irq != 0,
                 Cond.LTX_EMPTY: self.line.tx_empty(),
+                Cond.NOT_LTX_EMPTY: not self.line.tx_empty(),
                 Cond.LRX_AVAIL: self.lrx_cnt > 0,
             }[c]
         return a["target"] if t else self._next

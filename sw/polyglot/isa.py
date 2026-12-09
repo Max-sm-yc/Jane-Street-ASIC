@@ -58,6 +58,7 @@ class Cond(IntEnum):
     IRQ_SET = 17
     LTX_EMPTY = 18
     LRX_AVAIL = 19
+    NOT_LTX_EMPTY = 20
 
 
 class WaitSrc(IntEnum):
@@ -227,7 +228,7 @@ def _check(name: str, value: int, width: int, limit: int | None = None) -> int:
 
 # WAIT EDGE idx: 0 any, 1 rising, 2 falling.
 EDGE_IDX_MAX = 2
-MAX_COND = Cond.LRX_AVAIL
+MAX_COND = Cond.NOT_LTX_EMPTY
 MAX_CODER_MODE = 3
 # CfgSel -> mask of defined imm bits (all other bits must be 0).
 CFG_IMM_MASK = {

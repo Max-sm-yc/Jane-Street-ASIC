@@ -40,7 +40,7 @@ def test_reset_defines_all_state():
         side_on=False, side_pins=0, coder_tx_imm=0, coder_rx_imm=0,
         resync_imm=0, line_tx_en=False, force_se0=False, line_rx_en=False,
         running=True, div_int=1, div_frac=0, ltx_buf=(), lrx_buf=(),
-        tx_sent=False, line_out=(0, 0), prev_in=0, rs_prev=0,
+        tx_sent=False, line_out=(0, 0), se0_pending=False, se0_active=False, prev_in=0, rs_prev=0,
         tx_state=(0, 0, 0, 0, 0), rx_state=(0, 0, 0, 0, 1, 0))
     # coder config from EngineConfig shows up in reset state
     e = eng([], coder_tx=CoderConfig(6, Enc.NRZI, diff=True, idle=1),
@@ -522,7 +522,7 @@ def test_in_crc():
 
 def test_illegal_instruction():
     bad = [
-        (Op.JMP, dict(cond=20)),
+        (Op.JMP, dict(cond=21)),
         (Op.WAIT, dict(src=WaitSrc.EDGE, idx=3)),
         (Op.WAIT, dict(src=WaitSrc.IRQ, idx=8)),
         (Op.MOV, dict(op=3)),

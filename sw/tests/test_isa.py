@@ -46,8 +46,8 @@ def _rand_instr(rng: random.Random, op: Op) -> Instr:
 def test_constants():
     assert IMEM_DEPTH == 256
     assert TARGET_BITS == 9
-    assert len(Cond) == 20 and Cond.IRQ_SET == 17
-    assert Cond.LTX_EMPTY == 18 and Cond.LRX_AVAIL == 19
+    assert len(Cond) == 21 and Cond.IRQ_SET == 17
+    assert Cond.LTX_EMPTY == 18 and Cond.LRX_AVAIL == 19 and Cond.NOT_LTX_EMPTY == 20
 
 
 def test_roundtrip_all_ops():
@@ -129,7 +129,7 @@ def test_reserved_encodings_raise_decode_passes():
     from polyglot.isa import CfgSel, WaitSrc
 
     cases = [
-        (Op.JMP, dict(cond=20, target=0)),
+        (Op.JMP, dict(cond=21, target=0)),
         (Op.JMP, dict(cond=31, target=0)),
         (Op.WAIT, dict(src=WaitSrc.EDGE, idx=3)),
         (Op.WAIT, dict(src=WaitSrc.IRQ, idx=8)),

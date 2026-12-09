@@ -3,7 +3,8 @@ import pytest
 from polyglot.coder import CoderConfig, Enc
 from polyglot.crc import CRC16_USB, crc_bytes
 from polyglot.engine import Engine, EngineConfig
-from polyglot.isa import CfgSel, Cond, CrcOp, Instr, Op, OutDst, SetDst, WaitSrc, encode
+from polyglot.isa import (CfgSel, Cond, CrcOp, Instr, MovReg, Op, OutDst, SetDst,
+                          WaitSrc, encode)
 
 NRZ_EN = 1 << 11
 SE0 = 1 << 12
@@ -110,19 +111,120 @@ def test_diff_drive_uses_two_pins_and_idle_j():
     assert e.pins_out == 0b01 << 4  # J on the physical pins
 
 
-def test_force_se0_and_nrzi_reference_reset():
-    imm = NRZ_EN | 1 | 1 << 10
-    e = eng([cfg_tx(imm), I(Op.NOP if False else Op.JMP, cond=Cond.ALWAYS, target=1),
-             ], out_base=0)
-    e.line.ltx.extend([0, 0, 1])
-    run(e, 1)  # bit 0 -> toggles from J to K
-    assert (e.pins_out & 3) == 0b10
-    e.line.set_tx(imm | SE0)
+def test_force_se0_is_queued_behind_data():
+    c = NRZ_EN | 1 | 1 << 10  # NRZI diff, idle J
+    e = eng([out_line(3), cfg_tx(c), cfg_tx(c | SE0)], out_base=0)
+    e.osr, e.osr_cnt = 0b100, 0   # wire bits 0,0,1
+    seq = []
+    for _ in range(6):
+        e.step(0, 0)
+        seq.append(e.pins_out & 3)
+    # t0 OUT (coder off); t1 CFG en: bit 0 -> K; t2 CFG queues SE0: bit 0 -> J;
+    # t3 bit 1 -> J (no transition); t4 SE0 starts; t5 SE0 holds
+    assert seq[1:] == [0b10, 0b01, 0b01, 0b00, 0b00]
+    assert not e.flags["line_unf"] and e.snapshot()["se0_active"]
+
+
+def test_queued_se0_waits_for_data_and_stuff_then_holds():
+    cfg = CoderConfig(2, Enc.NRZ, diff=True, idle=1)
+    c = cfg.to_cfg() | NRZ_EN
+    # bits 1,1 -> stuff slot -> SE0 x N; all through instructions
+    prog = [out_line(2), cfg_tx(c), cfg_tx(c | SE0)]
+    e = eng(prog, coder_tx=cfg)
+    e.osr, e.osr_cnt = 0b11, 0
+    seq = []
+    for _ in range(8):
+        e.step(0, 0)
+        s = e.snapshot()
+        seq.append((e.pins_out & 3, s["se0_pending"], s["se0_active"]))
+    # t0 OUT, t1 slot bit1 (J? NRZ level 1 -> p=1,n=0), t2 CFG queues, bit 1 again
+    assert seq[1][0] == 0b01 and seq[2][0] == 0b01
+    # t3: stuff slot (0 -> p=0,n=1) goes out first, SE0 still pending
+    assert seq[3] == (0b10, True, False)
+    # t4: SE0 starts, then holds
+    assert seq[4] == (0b00, False, True) and seq[5] == (0b00, False, True)
+    assert e.pins_oe & 3 == 3 and not e.flags["line_unf"]
+
+
+def test_ltx_empty_literal_and_not_ltx_empty():
+    e = eng([I(Op.JMP, cond=Cond.LTX_EMPTY, target=5),
+             I(Op.JMP, cond=Cond.NOT_LTX_EMPTY, target=6)])
+    assert e.line.tx_empty()
     run(e, 1)
-    assert e.pins_out & 3 == 0 and e.pins_oe & 3 == 3 and e.ltx_cnt == 2
-    e.line.set_tx(imm)
-    run(e, 1)  # next bit 0 toggles from J again (reference reset), not from K
-    assert e.pins_out & 3 == 0b10 and e.ltx_cnt == 1
+    assert e.pc == 5
+    e = eng([I(Op.JMP, cond=Cond.NOT_LTX_EMPTY, target=6)])
+    e.line.ltx.append(1)
+    run(e, 1)
+    assert e.pc == 6
+
+
+def test_ltx_empty_reads_pre_slot_state_and_stuff():
+    cfg = CoderConfig(2, Enc.NRZ)
+    c = cfg.to_cfg() | NRZ_EN
+    e = eng([cfg_tx(c), out_line(2), I(Op.SET, dst=SetDst.X, imm=0),
+             I(Op.SET, dst=SetDst.X, imm=0), I(Op.SET, dst=SetDst.X, imm=0)],
+            coder_tx=cfg)
+    e.osr, e.osr_cnt = 0b11, 0
+    run(e, 2)  # CFG; OUT: bit 1 consumed in the same tick
+    assert e.ltx_cnt == 1 and not e.line.tx_empty()
+    run(e, 1)  # last bit consumed, stuff slot now pending
+    assert e.ltx_cnt == 0 and e.line.tx.stuff_pending and not e.line.tx_empty()
+    run(e, 1)  # stuff slot out
+    assert e.line.tx_empty() and e.pins_out & 1 == 0
+
+
+def test_manchester_second_half_is_not_empty():
+    cfg = CoderConfig(0, Enc.MANCH)
+    e = eng([out_line(1), cfg_tx(cfg.to_cfg() | NRZ_EN)], coder_tx=cfg)
+    e.osr, e.osr_cnt = 1, 0
+    run(e, 2)
+    assert e.ltx_cnt == 0 and not e.line.tx_empty()
+    run(e, 1)
+    assert e.line.tx_empty()
+
+
+def test_coder_tx_rewrite_preserves_state_mid_packet():
+    cfg = CoderConfig(3, Enc.NRZI, diff=True, idle=1)
+    c = cfg.to_cfg() | NRZ_EN
+    # rewriting the same CODER_TX word mid-packet must not disturb the coder
+    prog = [out_line(0), cfg_tx(c), I(Op.SET, dst=SetDst.X, imm=0),
+            cfg_tx(c)]
+    e = eng(prog, coder_tx=cfg)
+    e.osr, e.osr_cnt = 0xFFFF_FFFF, 0  # 32 ones: stuffing every 3rd
+    run(e, 3)
+    st = e.snapshot()["tx_state"]
+    assert st[1] == 2  # ones count mid-run
+    before = e.snapshot()["tx_state"]
+    run(e, 1)  # CFG rewrite executes; this tick's slot is one more bit
+    after = e.snapshot()["tx_state"]
+    # same stream continues: ones 2 -> 3 -> stuff pending, level unchanged (1s)
+    assert after[1] == 3 and after[0] == before[0] and after[4] == 1
+    # a mode change resets the coder instead
+    e2 = eng([out_line(0), cfg_tx(c), I(Op.SET, dst=SetDst.X, imm=0),
+              cfg_tx(NRZ_EN | 1 << 10 | 0)], coder_tx=cfg)
+    e2.osr, e2.osr_cnt = 0xFFFF_FFFF, 0
+    run(e2, 4)
+    assert e2.snapshot()["tx_state"][1] == 1  # reset, then one bit sent
+
+
+def test_force_se0_release_resets_nrzi_reference_to_j():
+    c = NRZ_EN | 1 | 1 << 10
+    prog = [out_line(0), cfg_tx(c), cfg_tx(c | SE0),
+            I(Op.JMP, cond=Cond.NOT_LTX_EMPTY, target=3),
+            cfg_tx(c), I(Op.MOV, dst=MovReg.OSR, src=MovReg.NULL), out_line(1)]
+    e = eng(prog)
+    e.osr, e.osr_cnt = 0x1, 0  # wire bits 1,0,0,...: ends on K after toggles
+    seen = False
+    for _ in range(120):
+        e.step(0, 0)
+        if e.snapshot()["se0_active"]:
+            seen = True
+        if seen and not e.snapshot()["se0_active"]:
+            break
+    assert seen and e.pins_out & 3 == 0b01  # released: idle J slot right away
+    assert e.line.tx.level == 1 and e.line.tx.ones == 0
+    run(e, 2)  # MOV OSR=0, OUT LINE 1: wire bit 0 toggles from J -> K
+    assert e.pins_out & 3 == 0b10
     assert not e.flags["line_unf"]
 
 
@@ -146,40 +248,6 @@ def test_line_unf_only_after_sending():
     e.line.set_tx(NRZ_EN)
     run(e, 3)
     assert not e.flags["line_unf"]
-
-
-def test_ltx_empty_lookahead_and_stuff():
-    def empty(e):
-        return e.line.tx_empty()
-
-    # stuff_len 2: bits 1,1 are followed by a stuff slot
-    cfg = CoderConfig(2, Enc.NRZ)
-    e = eng([cfg_tx(cfg.to_cfg() | NRZ_EN)], coder_tx=cfg)
-    run(e, 1)
-    e.line.ltx.extend([1, 1])
-    assert not empty(e)
-    run(e, 1)  # slot 1 sent
-    assert not empty(e)  # last bit goes this tick
-    run(e, 1)  # slot: bit1 -> now stuff pending
-    assert e.line.tx.stuff_pending and e.ltx_cnt == 0
-    # buffer empty but the next slot is a stuff slot: lookahead says empty only
-    # once that slot is out
-    # after the stuff slot is output the coder is free
-    assert empty(e)  # this tick's slot is the stuff slot; after it, free
-    run(e, 1)
-    assert empty(e) and e.pins_out & 1 == 0  # stuff 0
-    # plain: lookahead says empty on the tick the last bit leaves
-    e = eng([cfg_tx(NRZ_EN)])
-    run(e, 1)
-    e.line.ltx.append(1)
-    assert empty(e)
-    e.line.ltx.append(0)
-    assert not empty(e)
-    # JMP cond reads the same thing
-    e = eng([I(Op.JMP, cond=Cond.LTX_EMPTY, target=9)])
-    e.line.ltx.extend([1, 1])
-    run(e, 1)
-    assert e.pc == 1
 
 
 def rx_feed(e, slots, rx_cfg, diff=True):
@@ -348,7 +416,6 @@ def test_crc_emit_stalls_if_it_does_not_fit_and_msb_first_when_not_refin():
 
 
 def test_rx_crc_tap_uses_decoded_bits():
-    cfg = CoderConfig(0, Enc.NRZ)
     e = eng([I(Op.CRC, op=CrcOp.ENABLE), cfg_rx(NRZ_EN)])
     run(e, 2)
     ref_bits = [1, 0, 1, 1]
@@ -359,7 +426,6 @@ def test_rx_crc_tap_uses_decoded_bits():
     for b in ref_bits:
         ref.feed_bit(b)
     assert e.crc.raw == ref.raw
-    assert cfg is not None
 
 
 # --- (a) data then CRC EMIT back to back ------------------------------------
@@ -386,6 +452,22 @@ def test_out_line_then_crc_emit_back_to_back():
     for b in wire[:24]:
         c.feed_bit(b)
     assert c.ok()
+
+
+def test_out_line_then_emit_with_tx_live_back_to_back():
+    prog = [cfg_tx(NRZ_EN), I(Op.CRC, op=CrcOp.RESET), I(Op.CRC, op=CrcOp.ENABLE),
+            I(Op.PUSHPULL, dir=1, block=1), out_line(8), I(Op.CRC, op=CrcOp.EMIT)]
+    e = eng(prog, out_base=0)
+    e.tx_fifo.append(0xC3)
+    wire = []
+    for _ in range(60):
+        e.step(0, 0)
+        if e.snapshot()["tx_sent"] or wire:
+            wire.append(e.pins_out & 1)
+    crc = crc_bytes(CRC16_USB, b"\xc3")
+    expect = [(0xC3 >> k) & 1 for k in range(8)] + [(crc >> k) & 1 for k in range(16)]
+    assert wire[:24] == expect  # drained while EMIT was queued: no idle gap
+    assert e.flags["line_unf"]  # dry afterwards
 
 
 # --- (b) loopback keeps exact bit periods ---------------------------------------
@@ -416,19 +498,16 @@ def test_tx_with_resync_loopback_exact_bit_periods():
 USB = CoderConfig(6, Enc.NRZI, diff=True, idle=1)
 
 
-def _tx_prog(pad):
+def _tx_prog():
     c = USB.to_cfg() | NRZ_EN
-    p = [I(Op.CRC, op=CrcOp.RESET), I(Op.CRC, op=CrcOp.ENABLE),
-         I(Op.PUSHPULL, dir=1, block=1), out_line(8),
-         I(Op.PUSHPULL, dir=1, block=1), out_line(8),
-         I(Op.CRC, op=CrcOp.EMIT), I(Op.CRC, op=CrcOp.DISABLE), cfg_tx(c)]
-    p += [I(Op.SET, dst=SetDst.Y, imm=0)] * pad
-    base = len(p)
-    p += [I(Op.JMP, cond=Cond.LTX_EMPTY, target=base + 2),
-          I(Op.JMP, cond=Cond.ALWAYS, target=base),
-          cfg_tx(c | SE0, delay=1), cfg_tx(c), cfg_tx(0),
-          I(Op.JMP, cond=Cond.ALWAYS, target=base + 5)]
-    return p
+    return [I(Op.CRC, op=CrcOp.RESET), I(Op.CRC, op=CrcOp.ENABLE),
+            I(Op.PUSHPULL, dir=1, block=1), out_line(8),
+            I(Op.PUSHPULL, dir=1, block=1), out_line(8),
+            I(Op.CRC, op=CrcOp.EMIT), I(Op.CRC, op=CrcOp.DISABLE), cfg_tx(c),
+            cfg_tx(c | SE0),                                  # queue the EOP
+            I(Op.JMP, cond=Cond.NOT_LTX_EMPTY, target=10),     # 1-instr poll
+            cfg_tx(c),                                         # release
+            cfg_tx(0), I(Op.JMP, cond=Cond.ALWAYS, target=13)]
 
 
 def _rx_prog():
@@ -439,8 +518,8 @@ def _rx_prog():
             I(Op.IN, src=6, count=16), I(Op.JMP, cond=Cond.ALWAYS, target=7)]
 
 
-def _packet(pad, data=0xFF):
-    tx = Engine(EngineConfig(div_int=5, coder_tx=USB, out_base=0), _tx_prog(pad))
+def _packet(data):
+    tx = Engine(EngineConfig(div_int=5, coder_tx=USB, out_base=0), _tx_prog())
     rx = Engine(EngineConfig(div_int=5, coder_rx=USB, in_base=0, autopush=True,
                              push_thresh=8, coder_tx=USB), _rx_prog())
     tx.tx_fifo.extend([0x80, data])  # SYNC (LSB first: 0000_0001) and payload
@@ -461,18 +540,11 @@ def _clean(rx, tx, data):
 
 @pytest.mark.parametrize("data", [0xFF, 0x3C, 0x00, 0x7E])
 def test_usb_like_packet_loopback(data):
-    # LTX_EMPTY polling uses a 2-instruction loop (no NOT cond), so the poll
-    # phase vs the last slot depends on the stuffed length: one of two pad
-    # values lands the SE0 on the slot right after the last data slot.
-    runs = {pad: _packet(pad, data) for pad in (0, 1)}
-    good = [pad for pad, (tx, rx, _) in runs.items() if _clean(rx, tx, data)]
-    assert len(good) == 1
-    tx, rx, s = runs[good[0]]
+    tx, rx, s = _packet(data)
+    assert _clean(rx, tx, data)
     assert not rx.flags["stuff_err"] and not rx.flags["line_err"]
     assert not rx.flags["line_ovf"] and not tx.flags["line_unf"]
-    first = s.index(0)  # SE0 on the wire: exactly 2 bit times, then J idle
+    first = s.index(0)  # SE0 on the wire: exactly 2 bit times (10 clks), then J
     assert s[first:first + 10] == [0] * 10 and s[first + 10] == 0b01
-    # the slot (5 clks) before SE0 is data, not a stray idle J: the RX saw no
-    # extra bit (lrx empty, CRC ok); the other phase proves the check is live
-    bad = runs[1 - good[0]]
-    assert not _clean(bad[1], bad[0], data)
+
+
