@@ -27,13 +27,16 @@ jobs:
               diff -u /tmp/polyglot_core.v ../src/polyglot_core.v > /tmp/hwlog/diff.log 2>&1 || rc=1
             fi
           fi
+          if [ $rc -ne 0 ]; then
+            { opam list --installed hardcaml; grep -n "val create\|val output" $(opam var lib)/hardcaml/instantiation.mli; } > /tmp/hwlog/api.log 2>&1 || true
+          fi
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
       - name: Surface logs as annotations
         if: always()
         shell: bash
         run: |
           enc() { sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}' | tail -c 3800; }
-          for f in build test gen; do
+          for f in build test gen api; do
             [ -s /tmp/hwlog/$f.log ] && echo "::error title=hw $f::$(tail -n 60 /tmp/hwlog/$f.log | enc)"
           done
           if [ -s /tmp/hwlog/diff.log ]; then

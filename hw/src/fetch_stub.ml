@@ -79,7 +79,7 @@ let circuit ~use_macro ~name () =
           ~outputs:[ "A_DOUT", 32 ]
           ()
       in
-      Instantiation.output inst "A_DOUT")
+      Base.Map.find_exn inst "A_DOUT")
     else (
       let wp =
         { Write_port.write_clock = clk
