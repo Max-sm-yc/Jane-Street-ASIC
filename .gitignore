@@ -1,0 +1,26 @@
+# Secrets
+.env
+.env.*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OCaml / dune
+_build/
+_opam/
+
+# Simulation and flow outputs
+sim_build/
+*.vcd
+*.fst
+results.xml
+runs/
+tt/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
