@@ -8,16 +8,40 @@ Executable spec. Source of truth for values: `sw/polyglot/isa.py`. Revisable onl
 |---|---|
 | 31:27 | op (5) |
 | 26:22 | delay (0-31 extra ticks) |
-| 21:18 | side (4); low `side_count` bits drive side pins per engine config |
+| 21:18 | side (4); low `side_count` bits drive side pins per EngineConfig |
 | 17:0 | operand |
 
-Operand fields are packed MSB-first, in the order listed below, left-justified in bits 17:0. Unused low operand bits are encoded as 0. `decode` ignores nonzero unused bits. `decode` raises `ValueError` for op > 15 (word >= 2^32 also raises). `encode` raises `ValueError` for any out-of-range field, unknown arg name, `delay` > 31, `side` > 15, or an address field (`target`, `base`) >= `IMEM_DEPTH` (256), even though 9 bits could hold up to 511. Missing args default to 0.
+Operand fields are packed MSB-first, in the order listed below, left-justified in bits 17:0. Unused low operand bits are encoded as 0. `decode` ignores nonzero unused bits. `decode` raises `ValueError` for op > 15 or a word >= 2^32.
 
 Constants: `IMEM_DEPTH = 256`, `TARGET_BITS = 9`.
 
+### Python API validation
+
+- `Instr(...)` raises `ValueError` on an unknown arg name. Missing args default to 0.
+- `encode` raises `TypeError` for non-int or bool values. `encode` raises `ValueError` for: any value outside its field width; `delay` > 31; `side` > 15; an address field (`target`, `base`, `alt`) >= `IMEM_DEPTH` (256) although 9 bits could hold up to 511; and any reserved encoding (see Reserved encodings).
+- `decode` returns reserved encodings as-is without raising (except op > 15).
+
 ## Timing
 
-Every instruction takes 1 tick plus `delay` extra ticks. A stalled instruction (blocking WAIT, PUSH/PULL block, IRQ wait, OUT/IN stalls) repeats its tick without consuming `delay`; `delay` starts counting only after the instruction completes. Side-set drives the side pins on the first tick of the instruction, including while stalled.
+Every instruction takes 1 tick plus `delay` extra ticks. A stalled instruction (blocking WAIT, blocking PUSH/PULL, IRQ wait, IN/OUT stalls) repeats its tick without consuming `delay`; `delay` starts counting only after the instruction completes.
+
+Side-set: side pins are registered outputs. They take the `side` value on the instruction's first tick and hold it through stalls and delay ticks until a later instruction sets them. They are not re-driven per tick. When EngineConfig `side_count` = 0 the side field is ignored and must be encoded as 0 (encode has no config, so this is a rule for the assembler, not enforced by `encode`).
+
+## Engine configuration (host-loaded, not instruction fields)
+
+Per-engine `EngineConfig` fields used by instructions:
+
+- `jmp_pin`: input pin tested by JMP PIN / NOT_PIN.
+- `push_thresh`, `pull_thresh` (each 1..32): ISRF is `isr_cnt >= push_thresh`; OSRE is `osr_cnt >= pull_thresh`.
+- `in_shift_right`, `out_shift_right`: shift directions (see IN / OUT).
+- `side_count`: number of side-set pins.
+- CRC config registers: `width`, `poly`, `init`, `refin`, `refout`, `xorout`, `residue`. CRC_OK is true when the raw CRC register equals `residue`.
+
+## Reserved encodings
+
+Reserved: JMP cond >= 18; WAIT src=EDGE with idx > 2; WAIT src=IRQ with idx > 7; MOV op=3; IRQ with clr=1 and wait=1; CFG sel 5-15; CFG coder mode 5-15 (CODER_TX/CODER_RX); CFG CRC_CTL poly 5-7; any CFG imm bit not defined for its sel.
+
+Golden model raises IllegalInstruction; hardware behavior undefined; the assembler never emits them. `encode` raises `ValueError`; `decode` returns them as-is.
 
 ## Instructions
 
@@ -40,10 +64,8 @@ Every instruction takes 1 tick plus `delay` extra ticks. A stalled instruction (
 | OR | 14 | dst(1) use_reg(1) imm(16) |
 | XOR | 15 | dst(1) use_reg(1) imm(16) |
 
-Note: the brief gave SET `imm(16)`, but dst(3)+imm(16) = 19 bits exceeds the 18-bit operand. v1 uses `imm(15)`. TMR, MATCHV, MATCHM and DIV are therefore loaded with 15-bit immediates (bit 15 is 0); use ADD/OR on X/Y plus MOV where a full 16 bits is needed. Concern raised to the gate.
-
 ### JMP
-If `cond` holds, `pc = target`; else `pc += 1`. Side effects of cond (X_DEC, Y_DEC) happen whether or not the jump is taken.
+If `cond` holds, `pc = target`; else `pc += 1`. Cond side effects (X_DEC, Y_DEC) happen whether or not the jump is taken.
 
 Conditions (`Cond`):
 
@@ -55,52 +77,76 @@ Conditions (`Cond`):
 | 3 | NOT_Y | Y == 0 |
 | 4 | Y_DEC | Y != 0 (tested before decrement); Y then decremented always |
 | 5 | X_NE_Y | X != Y |
-| 6 | PIN | selected input pin is 1 |
-| 7 | NOT_PIN | selected input pin is 0 |
-| 8 | OSRE | OSR empty (shift counter at threshold) |
-| 9 | ISRF | ISR full (shift counter at threshold) |
-| 10 | MATCH | `(ISR & MATCHM) == MATCHV` |
+| 6 | PIN | `jmp_pin` input is 1 |
+| 7 | NOT_PIN | `jmp_pin` input is 0 |
+| 8 | OSRE | `osr_cnt >= pull_thresh` |
+| 9 | ISRF | `isr_cnt >= push_thresh` |
+| 10 | MATCH | `(ISR & MATCHM) == MATCHV` (see SET: only ISR[14:0] is tested) |
 | 11 | NOT_MATCH | `(ISR & MATCHM) != MATCHV` |
-| 12 | CRC_OK | CRC residue register equals the configured good residue |
+| 12 | CRC_OK | raw CRC register == CRC `residue` |
 | 13 | NOT_CRC_OK | not CRC_OK |
 | 14 | SE0 | line decoder reports SE0 (both differential lines low) |
 | 15 | STUFF_ERR | RX decoder flagged a bit-stuff violation (sticky until read by this cond) |
 | 16 | TMR_Z | TMR == 0 |
 | 17 | IRQ_SET | any IRQ flag set |
 
-Values 18-31 are reserved (golden model: raise on execution).
+### TMR
+TMR is a 15-bit down-counter. On every engine tick (divider tick) it decrements by 1 if nonzero, regardless of the current instruction, and saturates at 0. Written by SET TMR.
 
 ### WAIT
-Stalls until the selected source equals `pol`. `src` (`WaitSrc`): 0 PIN (input pin `idx`), 1 GPIO (absolute GPIO `idx`), 2 IRQ (IRQ flag `idx`; clears the flag when `pol`=1 and satisfied), 3 EDGE (line-decoder edge event: `idx` 0 any, 1 rising, 2 falling). Timeout: when `timeout_en`=1, the 16-bit `TMR` register counts down by 1 per stalled tick (set it with SET TMR first). If TMR reaches 0 before the condition is met, WAIT ends and `pc = alt` (alt < `IMEM_DEPTH` required by the model; encode does not range-check `alt` beyond 9 bits). If `timeout_en`=0, `alt` is ignored and WAIT stalls indefinitely.
+`src` (`WaitSrc`): 0 PIN (input pin `idx`), 1 GPIO (absolute GPIO `idx`), 2 IRQ (IRQ flag `idx`, 0-7; clears the flag when `pol`=1 and satisfied), 3 EDGE (line-decoder edge event; `idx` 0 any edge, 1 rising, 2 falling; idx > 2 reserved). The wait condition is true when the source equals `pol`.
+
+With `timeout_en`=1, each tick of WAIT does, in order:
+1. If the wait condition is true, WAIT completes and its delay starts.
+2. Otherwise, if TMR == 0 (sampled before this tick's decrement), branch to `alt`. This counts as completion: the delay applies, then execution continues at `alt`.
+3. Otherwise stall. TMR decrements as usual.
+
+Entering a WAIT with TMR == 0 and a false condition therefore branches to `alt` on the first tick. With `timeout_en`=0, `alt` is ignored (but must still be < `IMEM_DEPTH`) and WAIT never times out.
 
 ### IN / OUT
-`count` is raw 0-31; 0 means 32 bits. IN shifts `count` bits from `src` into ISR (`InSrc`: PINS, X, Y, NULL, ISR, OSR, LINE, CRC). OUT shifts `count` bits out of OSR into `dst` (`OutDst`: PINS, X, Y, NULL, PINDIRS, PC, ISR, LINE). Shift direction and autopush/pull thresholds come from engine config. LINE is the line-coder bit port; CRC is the CRC register.
+`count` is raw 0-31; 0 means 32 bits. `isr_cnt` and `osr_cnt` saturate at 32.
+
+IN shifts `count` bits from `src` (`InSrc`: PINS, X, Y, NULL, ISR, OSR, LINE, CRC) into ISR and adds `count` to `isr_cnt`. The source bits are the low `count` bits of the source's current value (legal for ISR and OSR as sources). With `in_shift_right`=1: `ISR = (ISR >> count) | (src_bits << (32 - count))`; the low bits of ISR leave, the new bits enter at the top. With `in_shift_right`=0: `ISR = ((ISR << count) | src_bits) mod 2^32`; the top bits of ISR leave, the new bits enter at the bottom. For `count`=32 ISR becomes src_bits.
+
+OUT shifts `count` bits out of OSR to `dst` (`OutDst`: PINS, X, Y, NULL, PINDIRS, PC, ISR, LINE) and adds `count` to `osr_cnt`. With `out_shift_right`=1 the value output is OSR[count-1:0] (low bits) and `OSR >>= count` (zeros enter at the top). With `out_shift_right`=0 the value output is OSR[31:32-count] (top bits, right-aligned) and `OSR = (OSR << count) mod 2^32` (zeros enter at the bottom). OUT to PC sets `pc = value mod IMEM_DEPTH`; that is a jump. OUT to X/Y/ISR writes the value zero-extended (OUT ISR does not change `isr_cnt`). OUT to NULL discards.
+
+LINE is the line-coder bit port.
+
+CRC updates only on bits passing through LINE (IN LINE / OUT LINE), never on other IN/OUT, and only while CRC is enabled.
 
 ### PUSHPULL
-`dir`=0 PUSH, `dir`=1 PULL. `if_fullempty`: PUSH only if ISR full / PULL only if OSR empty (otherwise no-op). `block`: stall until FIFO has room (PUSH) or data (PULL); without block, a PULL on empty FIFO copies X into OSR and PUSH on full FIFO drops the data.
+`dir`=0 PUSH, `dir`=1 PULL. `if_fullempty`: PUSH only if `isr_cnt >= push_thresh` / PULL only if `osr_cnt >= pull_thresh`; otherwise no-op. `block`: stall until the FIFO has room (PUSH) or data (PULL).
+- PUSH: `rx_fifo.append(ISR)`, then `ISR = 0`, `isr_cnt = 0`.
+- PULL: `OSR = tx_fifo.popleft()`, then `osr_cnt = 0`.
+- Non-blocking PULL on empty tx_fifo: `OSR = X`, `osr_cnt = 0`.
+- Non-blocking PUSH on full rx_fifo: data dropped, sticky `overflow` set, then `ISR = 0`, `isr_cnt = 0`.
 
 ### MOV
-`dst = op(src)` with `op` (`MovOp`): 0 NONE, 1 INV (bitwise not), 2 REV (bit-reverse 32 bits). `dst`/`src` use `MovReg`: PINS, X, Y, NULL, ISR, OSR, PINDIRS, PC. NULL as src reads 0; as dst discards.
+`dst = op(src)` with `op` (`MovOp`): 0 NONE, 1 INV (bitwise not), 2 REV (bit-reverse 32 bits); 3 reserved. `dst`/`src` use `MovReg`: PINS, X, Y, NULL, ISR, OSR, PINDIRS, PC. NULL as src reads 0; as dst discards.
 
 ### IRQ
-`idx` selects flag 0-7. `clr`=1 clears the flag; else sets it. `wait`=1 (with set) stalls until the flag is cleared by another agent.
+`idx` selects flag 0-7. `clr`=1 clears the flag; else sets it. `wait`=1 (with clr=0) stalls after setting until the flag is cleared by another agent. clr=1 with wait=1 is reserved.
 
 ### SET
-`dst = imm` (zero-extended 15 bits). `dst` (`SetDst`): PINS, PINDIRS, X, Y, TMR, MATCHV, MATCHM, DIV (integer part of clock divider; fraction via CFG DIV_FRAC).
+`dst = imm` (zero-extended 15 bits). `dst` (`SetDst`): PINS, PINDIRS, X, Y, TMR, MATCHV, MATCHM, DIV.
+
+TMR, MATCHV, MATCHM and DIV are written only by SET, so their effective width is 15 bits: TMR is 15-bit; MATCHV and MATCHM are 15-bit, zero-extended, so MATCH compares ISR[14:0] only and ISR bits 31:15 can never be tested by MATCH. SET DIV writes the 15-bit integer part of the clock divider; CFG DIV_FRAC writes the fraction. v1; revisit at Dec 12 gate.
 
 ### CFG
-Runtime mode switch. `sel` (`CfgSel`) selects the unit; `imm` is 14 bits. Layouts below are provisional-but-binding for the line-coder, CRC and divider tasks. Unlisted bits must be 0.
+Runtime mode switch. `sel` (`CfgSel`) selects the unit; `imm` is 14 bits. Layouts are provisional but binding for the line-coder, CRC and divider tasks. Bits not listed must be 0 (`encode` raises otherwise).
 
 | sel | Name | imm layout |
 |---|---|---|
 | 0 | CODER_TX | [3:0] mode: 0 NRZ, 1 NRZI, 2 MANCHESTER, 3 MANCHESTER_INV, 4 NRZI_STUFF (NRZI + 6-ones bit stuffing); 5-15 reserved. [4] invert output. [5] idle level. [13:6] 0 |
 | 1 | CODER_RX | [3:0] mode (same codes as CODER_TX). [4] invert input. [13:5] 0 |
-| 2 | CRC_CTL | [2:0] poly: 0 CRC5_USB, 1 CRC16_USB, 2 CRC16_CCITT, 3 CRC32, 4 CRC8; 5-7 reserved. [3] reflect_in. [4] reflect_out. [5] init_ones. [6] xorout_ones. [13:7] 0 |
+| 2 | CRC_CTL | [2:0] poly select: 0 CRC5_USB, 1 CRC16_USB, 2 CRC16_CCITT, 3 CRC32, 4 CRC8; 5-7 reserved. [3] reflect_in. [4] reflect_out. [5] init_ones. [6] xorout_ones. [13:7] 0 |
 | 3 | RESYNC | [3:0] max phase correction per edge in ticks (0 disables). [4] hard_sync_on_first_edge. [13:5] 0 |
 | 4 | DIV_FRAC | [13:0] fractional clock divider = imm / 2^14 (added to SET DIV integer part) |
 
+CRC_CTL selects among built-in presets and the runtime reflect/init/xorout bits; the EngineConfig CRC registers (`width`, `poly`, `init`, `refin`, `refout`, `xorout`, `residue`) hold the host-loaded values that CRC_CTL bits modify at runtime: poly select picks `width`/`poly`, reflect_in/reflect_out override `refin`/`refout`, init_ones sets `init` to all ones, xorout_ones sets `xorout` to all ones. `residue` is always host-loaded.
+
 ### CRC
-`op` (`CrcOp`): 0 RESET (load init value), 1 ENABLE (CRC register updates on every IN/OUT bit through LINE), 2 DISABLE, 3 EMIT (shift CRC register out via the line port as the next bits to transmit).
+`op` (`CrcOp`): 0 RESET (load init value), 1 ENABLE (CRC register updates on each bit passing through LINE), 2 DISABLE, 3 EMIT (shift the CRC register out via the line port as the next bits to transmit).
 
 ### JTAB
 `pc = (base + ISR[lo+width-1:lo]) mod IMEM_DEPTH`. `width` raw 0-7; 0 means 8. `lo` 0-31; bits beyond ISR bit 31 read as 0. Used for table dispatch on a received symbol.
@@ -110,8 +156,8 @@ Runtime mode switch. `sel` (`CfgSel`) selects the unit; `imm` is 14 bits. Layout
 
 ## Enums (all in `polyglot.isa`)
 
-- `Op`: JMP=0 ... XOR=15 (above).
-- `Cond`: ALWAYS=0 ... IRQ_SET=17 (above).
+- `Op`: JMP=0 ... XOR=15.
+- `Cond`: ALWAYS=0 ... IRQ_SET=17.
 - `WaitSrc`: PIN=0, GPIO=1, IRQ=2, EDGE=3.
 - `InSrc` (IN src): PINS=0, X=1, Y=2, NULL=3, ISR=4, OSR=5, LINE=6, CRC=7.
 - `OutDst` (OUT dst): PINS=0, X=1, Y=2, NULL=3, PINDIRS=4, PC=5, ISR=6, LINE=7.
@@ -121,4 +167,9 @@ Runtime mode switch. `sel` (`CfgSel`) selects the unit; `imm` is 14 bits. Layout
 - `CrcOp`: RESET=0, ENABLE=1, DISABLE=2, EMIT=3.
 - `CfgSel`: CODER_TX=0, CODER_RX=1, CRC_CTL=2, RESYNC=3, DIV_FRAC=4.
 
-The brief's generic `Src`/`Dst` names are not defined; use `InSrc`, `OutDst`, `MovReg`, `SetDst`, `WaitSrc`.
+There are no generic `Src`/`Dst` enums.
+
+## Changelog / open questions
+
+- v1: the original brief gave SET `imm(16)`, but dst(3)+imm(16) = 19 bits exceeds the 18-bit operand, so SET uses `imm(15)`. Open for the Dec 12 gate.
+- Provisional semantics (SE0, STUFF_ERR, CFG layouts, CRC_CTL preset interplay) await the line-coder, CRC and divider tasks.

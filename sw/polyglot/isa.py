@@ -158,7 +158,7 @@ FIELDS: dict[Op, tuple[tuple[str, int], ...]] = {
 }
 
 # Fields that are instruction addresses: must be < IMEM_DEPTH.
-_ADDR_FIELDS = {"target", "base"}
+_ADDR_FIELDS = {"target", "base", "alt"}
 
 
 class FrozenArgs(Mapping):
@@ -215,11 +215,53 @@ class Instr:
 
 
 def _check(name: str, value: int, width: int, limit: int | None = None) -> int:
-    value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name}={value!r} must be int")
     top = (1 << width) if limit is None else limit
     if not 0 <= value < top:
         raise ValueError(f"{name}={value} out of range [0, {top})")
     return value
+
+
+# WAIT EDGE idx: 0 any, 1 rising, 2 falling.
+EDGE_IDX_MAX = 2
+MAX_COND = Cond.IRQ_SET
+MAX_CODER_MODE = 4
+MAX_CRC_POLY = 4
+# CfgSel -> mask of defined imm bits (all other bits must be 0).
+CFG_IMM_MASK = {
+    CfgSel.CODER_TX: 0x003F,
+    CfgSel.CODER_RX: 0x001F,
+    CfgSel.CRC_CTL: 0x007F,
+    CfgSel.RESYNC: 0x001F,
+    CfgSel.DIV_FRAC: 0x3FFF,
+}
+
+
+def _check_reserved(i: Instr) -> None:
+    """Raise ValueError for reserved encodings (decode returns them as-is)."""
+    a = i.args
+    if i.op is Op.JMP and a["cond"] > MAX_COND:
+        raise ValueError(f"JMP cond {a['cond']} reserved")
+    elif i.op is Op.WAIT:
+        if a["src"] == WaitSrc.EDGE and a["idx"] > EDGE_IDX_MAX:
+            raise ValueError(f"WAIT EDGE idx {a['idx']} reserved")
+        if a["src"] == WaitSrc.IRQ and a["idx"] > 7:
+            raise ValueError(f"WAIT IRQ idx {a['idx']} > 7")
+    elif i.op is Op.MOV and a["op"] == 3:
+        raise ValueError("MOV op=3 reserved")
+    elif i.op is Op.IRQ and a["clr"] and a["wait"]:
+        raise ValueError("IRQ clr=1 wait=1 reserved")
+    elif i.op is Op.CFG:
+        sel, imm = a["sel"], a["imm"]
+        if sel not in CFG_IMM_MASK:
+            raise ValueError(f"CFG sel {sel} reserved")
+        if imm & ~CFG_IMM_MASK[sel]:
+            raise ValueError(f"CFG {CfgSel(sel).name} imm {imm:#x} has undefined bits set")
+        if sel in (CfgSel.CODER_TX, CfgSel.CODER_RX) and (imm & 15) > MAX_CODER_MODE:
+            raise ValueError(f"CFG coder mode {imm & 15} reserved")
+        if sel == CfgSel.CRC_CTL and (imm & 7) > MAX_CRC_POLY:
+            raise ValueError(f"CFG CRC poly {imm & 7} reserved")
 
 
 def encode(i: Instr) -> int:
@@ -233,6 +275,7 @@ def encode(i: Instr) -> int:
         v = _check(f"{i.op.name}.{name}", i.args[name], width, limit)
         operand = (operand << width) | v
         total += width
+    _check_reserved(i)
     operand <<= OPERAND_BITS - total
     return (int(i.op) << 27) | (i.delay << 22) | (i.side << 18) | operand
 

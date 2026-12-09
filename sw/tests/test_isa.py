@@ -20,6 +20,28 @@ def _rand_instr(rng: random.Random, op: Op) -> Instr:
         args["target"] = rng.randrange(IMEM_DEPTH)
     if "base" in args:
         args["base"] = rng.randrange(IMEM_DEPTH)
+    if op is Op.JMP:
+        args["cond"] = rng.randrange(18)
+    elif op is Op.WAIT:
+        if args["src"] == 3:
+            args["idx"] = rng.randrange(3)
+        elif args["src"] == 2:
+            args["idx"] = rng.randrange(8)
+    elif op is Op.MOV:
+        args["op"] = rng.randrange(3)
+    elif op is Op.IRQ:
+        args["wait"] = 0 if args["clr"] else args["wait"]
+    elif op is Op.CFG:
+        sel = args["sel"] = rng.randrange(5)
+        masks = {0: 0x3F, 1: 0x1F, 2: 0x7F, 3: 0x1F, 4: 0x3FFF}
+        imm = rng.randrange(masks[sel] + 1)
+        if sel in (0, 1):
+            imm = (imm & ~15) | rng.randrange(5)
+        if sel == 2:
+            imm = (imm & ~7) | rng.randrange(5)
+        args["imm"] = imm
+    if "alt" in args:
+        args["alt"] = rng.randrange(IMEM_DEPTH)
     return Instr(op, delay=rng.randrange(32), side=rng.randrange(16), args=args)
 
 
@@ -97,3 +119,64 @@ def test_decode_rejects_bad_opcode():
 def test_decode_ignores_unused_bits():
     base = encode(Instr(Op.PUSHPULL, args={"dir": 1, "if_fullempty": 0, "block": 1}))
     assert decode(base | 0x7FFF) == decode(base)
+
+
+def _bad(opcode, **args):
+    with pytest.raises(ValueError):
+        encode(Instr(opcode, args=args))
+
+
+def test_reserved_encodings_raise_decode_passes():
+    from polyglot.isa import CfgSel, WaitSrc
+
+    cases = [
+        (Op.JMP, dict(cond=18, target=0)),
+        (Op.JMP, dict(cond=31, target=0)),
+        (Op.WAIT, dict(src=WaitSrc.EDGE, idx=3)),
+        (Op.WAIT, dict(src=WaitSrc.IRQ, idx=8)),
+        (Op.MOV, dict(dst=0, op=3, src=0)),
+        (Op.IRQ, dict(clr=1, wait=1, idx=0)),
+        (Op.CFG, dict(sel=5, imm=0)),
+        (Op.CFG, dict(sel=15, imm=0)),
+        (Op.CFG, dict(sel=CfgSel.CODER_TX, imm=5)),
+        (Op.CFG, dict(sel=CfgSel.CODER_RX, imm=15)),
+        (Op.CFG, dict(sel=CfgSel.CRC_CTL, imm=5)),
+    ]
+    for op, args in cases:
+        _bad(op, **args)
+        # decode returns reserved words as-is
+        w = (int(op) << 27)
+        from polyglot.isa import FIELDS as F
+
+        pos = 18
+        for n, wd in F[op]:
+            pos -= wd
+            w |= args.get(n, 0) << pos
+        assert decode(w) == Instr(op, args=args)
+
+
+def test_cfg_undefined_imm_bits_raise():
+    from polyglot.isa import CfgSel
+
+    _bad(Op.CFG, sel=CfgSel.CODER_TX, imm=1 << 6)
+    _bad(Op.CFG, sel=CfgSel.CODER_RX, imm=1 << 5)
+    _bad(Op.CFG, sel=CfgSel.CRC_CTL, imm=1 << 7)
+    _bad(Op.CFG, sel=CfgSel.RESYNC, imm=1 << 5)
+    encode(Instr(Op.CFG, args=dict(sel=CfgSel.DIV_FRAC, imm=0x3FFF)))
+    encode(Instr(Op.CFG, args=dict(sel=CfgSel.CODER_TX, imm=0x3F & ~0xF | 4)))
+
+
+def test_wait_alt_range_and_edge_ok():
+    from polyglot.isa import WaitSrc
+
+    _bad(Op.WAIT, pol=1, src=WaitSrc.PIN, idx=0, timeout_en=1, alt=256)
+    encode(Instr(Op.WAIT, args=dict(src=WaitSrc.EDGE, idx=2, alt=255)))
+
+
+def test_non_int_and_bool_raise_typeerror():
+    with pytest.raises(TypeError):
+        encode(Instr(Op.JMP, args={"cond": True, "target": 0}))
+    with pytest.raises(TypeError):
+        encode(Instr(Op.JMP, args={"cond": 0, "target": 1.0}))
+    with pytest.raises(TypeError):
+        encode(Instr(Op.JMP, delay=1.5, args={"cond": 0, "target": 0}))
