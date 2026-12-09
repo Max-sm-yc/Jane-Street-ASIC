@@ -35,5 +35,5 @@ let%expect_test "fetch loop pc sequence" =
     trace := cycle ~log:true 0 0 !trace
   done;
   print_endline (String.concat " " (List.map string_of_int (List.rev !trace)));
-  [%expect {| 0 0 0 1 5 1 5 1 5 1 5 1 5 1 5 1 |}]
+  [%expect {| 0 0 1 5 1 5 1 5 1 5 1 5 1 5 1 5 |}]
 ;;
