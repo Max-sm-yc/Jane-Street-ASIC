@@ -161,7 +161,8 @@ def test_cfg_isa_layout():
             f(bad)
     with pytest.raises(ValueError):
         CoderConfig(enc=Enc.NRZI, manch_inv=True)
-    assert CFG_IMM_MASK[CfgSel.CODER_TX] == CFG_IMM_MASK[CfgSel.CODER_RX] == 0x7FF
+    # coder fields are [10:0]; bits 11/12 are engine line-enable bits (P6)
+    assert CFG_IMM_MASK[CfgSel.CODER_TX] & 0x7FF == CFG_IMM_MASK[CfgSel.CODER_RX] & 0x7FF == 0x7FF
 
 
 def test_random_round_trip_every_config():

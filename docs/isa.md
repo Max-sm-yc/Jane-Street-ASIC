@@ -39,7 +39,7 @@ Per-engine `EngineConfig` fields used by instructions:
 
 ## Reserved encodings
 
-Reserved: JMP cond >= 18; WAIT src=EDGE with idx > 2; WAIT src=IRQ with idx > 7; MOV op=3; IRQ with clr=1 and wait=1; CFG sel 5-15; CFG coder mode 5-15 (CODER_TX/CODER_RX); any CFG imm bit not defined for its sel.
+Reserved: JMP cond >= 20; WAIT src=EDGE with idx > 2; WAIT src=IRQ with idx > 7; MOV op=3; IRQ with clr=1 and wait=1; CFG sel 5-15; CFG coder mode 5-15 (CODER_TX/CODER_RX); any CFG imm bit not defined for its sel.
 
 Golden model raises IllegalInstruction; hardware behavior undefined; the assembler never emits them. `encode` raises `ValueError`; `decode` returns them as-is.
 
@@ -86,9 +86,11 @@ Conditions (`Cond`):
 | 12 | CRC_OK | raw CRC register == active bank's `residue` |
 | 13 | NOT_CRC_OK | not CRC_OK |
 | 14 | SE0 | line decoder reports SE0 (both differential lines low) |
-| 15 | STUFF_ERR | RX decoder flagged a bit-stuff violation (sticky until read by this cond) |
+| 15 | STUFF_ERR | RX decoder flagged a bit-stuff violation (sticky; cleared by any CFG CODER_RX write, not by reading it) |
 | 16 | TMR_Z | TMR == 0 |
-| 17 | IRQ_SET | any IRQ flag set |
+| 17 | IRQ_SET | any IRQ flag set (the `irq` snapshot passed to this clk's `step`) |
+| 18 | LTX_EMPTY | `ltx_cnt == 0` and the TX coder is not mid-bit or mid-stuff |
+| 19 | LRX_AVAIL | `lrx_cnt > 0` |
 
 ### TMR
 TMR is a 15-bit down-counter. On every engine tick (divider tick) it decrements by 1 if nonzero, regardless of the current instruction, and saturates at 0. Written by SET TMR. If SET TMR executes on the same tick as the per-tick decrement, the SET wins: TMR equals `imm` after that tick, with no decrement applied.
@@ -137,10 +139,10 @@ Runtime mode switch. `sel` (`CfgSel`) selects the unit; `imm` is 14 bits. Layout
 
 | sel | Name | imm layout |
 |---|---|---|
-| 0 | CODER_TX | [3:0] mode: 0 NRZ, 1 NRZI, 2 MANCHESTER, 3 MANCHESTER_INV; 4-15 reserved. [4] invert output. [5] idle level. [9:6] stuff_len (0 = off; any mode; after stuff_len consecutive 1s a 0 is inserted). [10] diff (n = ~p; SE0 = both low). [13:11] 0 |
-| 1 | CODER_RX | [3:0] mode (same codes as CODER_TX). [4] invert input. [5] idle level (NRZI start). [9:6] stuff_len. [10] diff. [13:11] 0. After SE0 RX hunts: slots equal to idle give no bits; decoding resumes at the first slot differing from idle (NRZI reference = idle). In diff mode (1,1) is a line error (no bit, sticky line_err). |
+| 0 | CODER_TX | [3:0] mode: 0 NRZ, 1 NRZI, 2 MANCHESTER, 3 MANCHESTER_INV; 4-15 reserved. [4] invert output. [5] idle level. [9:6] stuff_len (0 = off; any mode; after stuff_len consecutive 1s a 0 is inserted). [10] diff (n = ~p; SE0 = both low). [11] line_tx_en (coder drives `out_base`, and `out_base+1` in diff mode, with OE forced to 1). [12] force_se0 (with line_tx_en, pins are (0,0) and the coder consumes no bits). [13] 0 |
+| 1 | CODER_RX | [3:0] mode (same codes as CODER_TX). [4] invert input. [5] idle level (NRZI start). [9:6] stuff_len. [10] diff. [11] line_rx_en (RX coder samples `in_base`, and `in_base+1` in diff mode, once per tick). [13:12] 0. After SE0 RX hunts: slots equal to idle give no bits; decoding resumes at the first slot differing from idle (NRZI reference = idle). In diff mode (1,1) is a line error (no bit, sticky line_err). |
 | 2 | CRC_CTL | [0] bank: 0 = `crc_a`, 1 = `crc_b`. [13:1] reserved, must be 0 |
-| 3 | RESYNC | [3:0] max phase correction per edge in ticks (0 disables). [4] hard_sync_on_first_edge. [13:5] 0 |
+| 3 | RESYNC | [3:0] max_corr (0 disables resync; magnitude reserved for v2 soft-sync, any nonzero value = hard resync on every edge). [4] hard_sync_on_first_edge (v1: ignored, every edge is a hard resync). [13:5] 0 |
 | 4 | DIV_FRAC | [7:0] fraction = imm / 256 (added to SET DIV integer part). [13:8] reserved, must be 0. Setters do not reset the accumulator: after lowering the period the divider ticks every clk until acc < period (acc falls by period-256 per clk) |
 
 CRC_CTL only selects the active bank. The bank switch takes effect on the next bit. It does not reset the CRC register; CRC RESET loads the active bank's `init`. Width, poly, refin, refout, xorout and residue come only from the host-loaded bank and cannot be changed at runtime.
@@ -157,7 +159,7 @@ CRC_CTL only selects the active bank. The bank switch takes effect on the next b
 ## Enums (all in `polyglot.isa`)
 
 - `Op`: JMP=0 ... XOR=15.
-- `Cond`: ALWAYS=0 ... IRQ_SET=17.
+- `Cond`: ALWAYS=0 ... IRQ_SET=17, LTX_EMPTY=18, LRX_AVAIL=19.
 - `WaitSrc`: PIN=0, GPIO=1, IRQ=2, EDGE=3.
 - `InSrc` (IN src): PINS=0, X=1, Y=2, NULL=3, ISR=4, OSR=5, LINE=6, CRC=7.
 - `OutDst` (OUT dst): PINS=0, X=1, Y=2, NULL=3, PINDIRS=4, PC=5, ISR=6, LINE=7.
@@ -174,3 +176,61 @@ There are no generic `Src`/`Dst` enums.
 - v1: the original brief gave SET `imm(16)`, but dst(3)+imm(16) = 19 bits exceeds the 18-bit operand, so SET uses `imm(15)`. Open for the Dec 12 gate.
 - Provisional semantics (SE0, STUFF_ERR, CFG layouts) await the line-coder, CRC and divider tasks.
 - Round 2: CRC_CTL is now only a bank select between host-loaded `crc_a` and `crc_b`; the poly-select, reflect, init_ones and xorout_ones fields were removed.
+- Round 3 (P6a): Cond 18 LTX_EMPTY and 19 LRX_AVAIL; CODER_TX bits [11] line_tx_en and [12] force_se0; CODER_RX bit [11] line_rx_en; STUFF_ERR is now cleared by CFG CODER_RX writes (the controller ruling overrides the earlier "sticky until read by this cond" text); engine rulings folded into the "Engine model" section.
+
+## Engine model (normative; `sw/polyglot/engine.py`)
+
+The golden model is the cycle-accurate spec. The RTL is compared against `Engine.snapshot()` every clk.
+
+### Interface and ticks
+- The engine sees 16 logical pins P0-P15. `step(pins_in, irq)` is called once per clk: `pins_in` is 16 bits and already synchronized (the chip applies 2 synchronizer flops; no sync inside the engine); `irq` is the 8-bit snapshot of the shared flags.
+- Outputs: `pins_out`, `pins_oe` (16 bits each), and for the current clk `irq_set` and `irq_clr` (8-bit masks, zero on clks with no event). The chip applies them after all engines have stepped.
+- Pin indices wrap mod 16. PIN `idx`, IN PINS and MOV PINS source use `in_base`. OUT PINS/PINDIRS and MOV PINS/PINDIRS destination use `out_base`/`out_count`. SET PINS/PINDIRS use `set_base`/`set_count`. Side-set uses `side_base`/`side_count`. JMP PIN uses absolute `jmp_pin`. WAIT GPIO `idx` is absolute (mod 16).
+- Everything except the divider happens only on clks where the divider ticks. One instruction slot is one tick. While `running` is false nothing steps, divider included.
+- Reset: pc=0; x=y=isr=osr=0; isr_cnt=0; osr_cnt=32 (OSR empty); tmr=0; divider acc=0; FIFOs and line buffers empty; pins_out=0, pins_oe=0; side-set inactive; all flags clear; CRC register = the active bank's init; bank 0; CRC disabled.
+- `snapshot()` keys: pc, x, y, isr, osr, isr_cnt, osr_cnt, tmr, pins_out, pins_oe, stalled, delay_left, ltx_cnt, lrx_cnt, crc_reg, acc, tx_fifo (tuple), rx_fifo (tuple), flags (dict: overflow, line_ovf, stuff_err, line_err, line_unf).
+
+### Tick behaviour
+- Fetch/execute: on a tick with `delay_left` > 0 the engine only decrements `delay_left`. Otherwise it executes the instruction at pc. An instruction that completes sets pc and `delay_left = delay`; a stalling one sets `stalled`. Total cost of a non-stalling instruction is 1 + delay ticks.
+- Side-set is applied on the instruction's first tick (`stalled` false at entry), also if it then stalls, and holds. When `side_count` > 0 every instruction sets side. Pin drive priority, highest first: line TX (while line_tx_en), side-set, OUT/SET PINS. The same order applies to OE: side-set pins have OE forced to 1.
+- TMR: on every tick TMR decrements if nonzero, after the instruction has run (so WAIT timeout and JMP TMR_Z see the pre-decrement value), unless that tick executed SET TMR (SET wins).
+- IllegalInstruction: reaching a reserved encoding (including op > 15) raises `polyglot.engine.IllegalInstruction`.
+- `pc` wraps mod 256, including `pc + 1`, address fields (mod 256) and OUT/MOV to PC. imem is padded with zero words (JMP ALWAYS 0).
+
+### IRQ
+- `IRQ idx` (clr=0, wait=0) sets flag idx via `irq_set`. clr=1 clears it via `irq_clr`.
+- wait=1: sets the flag on the first tick, then stalls. Completion is checked from the NEXT tick on (the `irq` snapshot of the setting clk predates the set): completes on the first later tick where the chip's flag idx reads 0. The set is not repeated while stalled.
+- WAIT IRQ with pol=1 clears the flag via `irq_clr` when satisfied.
+
+### FIFOs, autopush, autopull
+- `tx_fifo` and `rx_fifo` hold 4 words (a `collections.deque`; the host fills `tx_fifo`).
+- Autopush (EngineConfig `autopush`): after an IN, if the new `isr_cnt >= push_thresh`, a blocking PUSH happens in the same instruction. If the rx FIFO is full the instruction stalls before the IN takes effect (no state change) and the whole IN is retried.
+- Autopull (`autopull`): before an OUT (any dst), if `osr_cnt >= pull_thresh` and the tx FIFO has data, it pulls first (`OSR = pop`, `osr_cnt = 0`) then performs the OUT. If the FIFO is empty the OUT stalls without effect.
+- PUSH/PULL `if_fullempty` not satisfied: no-op, completes, registers untouched.
+
+### LINE port (decoupled serializer/deserializer; implemented in P6b)
+- TX line buffer: 32 bits plus `ltx_cnt`. `OUT LINE n` appends n bits in OSR output order, the first bit out being the first on the wire. If `ltx_cnt + n > 32` it stalls (no delay consumed).
+- Each tick the TX coder produces one symbol slot. When the coder needs a bit (`need_bit`) and `ltx_cnt > 0` it consumes the next bit. Stuff slots and Manchester second halves consume no bit. If a bit is needed and the buffer is empty the coder outputs the idle level (J in diff mode, otherwise the CODER_TX idle level).
+- TX pin drive: while `line_tx_en` = 1 the coder drives `out_base` (p) and, in diff mode, `out_base+1` (n), with OE forced to 1. While `force_se0` = 1 (and line_tx_en = 1) the pins are (0,0) and no bits are consumed. EOP sequence: `JMP !LTX_EMPTY` loop, `CFG CODER_TX ... force_se0=1 [delay]`, then clear it. When force_se0 clears, the TX NRZI reference resets to J (idle).
+- Underrun: if a bit is needed, the buffer is empty and the coder is not idle (at least one bit was sent since line_tx_en or since the last force_se0), set sticky `line_unf`; output idle anyway.
+- RX: while `line_rx_en` = 1 the RX coder samples `in_base` (p) and `in_base+1` (n, diff) once per tick. Decoded bits (post-destuff) append to the RX line buffer (32 bits plus `lrx_cnt`); on overflow set sticky `line_ovf` and drop the bit. `IN LINE n` stalls until `lrx_cnt >= n`, then shifts the oldest n bits into ISR, oldest bit first.
+- SE0 is the RxCoder's current-slot state; `line_err` and STUFF_ERR are sticky RxCoder flags (STUFF_ERR cleared by CFG CODER_RX writes).
+- CRC tap: while ENABLE is set the active bank updates (a) with each data bit as it enters the TX line buffer at `OUT LINE` time, in wire order (pre-stuff), and (b) with each decoded RX bit in the tick it is decoded. If both occur in the same clk, TX first, then RX. Only one direction should have CRC enabled at a time. `CRC EMIT` appends the CRC `value()` bits (width bits, in the active bank's wire order) to the TX line buffer as if by OUT LINE, stalls if they do not fit, and the emitted bits do NOT feed the CRC. OUT LINE data followed immediately by CRC EMIT puts the CRC on the wire back to back with no idle gap.
+- WAIT EDGE: an edge is a change between the previous and current samples of `in_base` (raw p) on a tick; idx 0 any, 1 rising, 2 falling. Edges are evaluated every tick, even when line_rx_en is 0.
+
+### RESYNC (divider phase correction; implemented in P6b)
+- CFG RESYNC max_corr = 0 disables resync. On every clk (not only ticks) the engine watches raw `in_base` for a change from the previous clk. It resyncs only if max_corr > 0, line_rx_en = 1 and line_tx_en = 0 (a half-duplex line must not re-phase on its own transmit). On a resync that clk calls `Divider.step(resync_edge=True)`: acc = period // 2, no tick.
+- max_corr magnitude is reserved for v2 soft-sync; any nonzero value is a hard resync on every edge.
+
+### Model decisions (not covered by the ISA text; PIO-like choices)
+- CRC has one shared register. CFG CRC_CTL switches only the parameters; the register is masked to the new width. CRC RESET loads the active bank's init.
+- IN CRC: the source is the active bank's `value()`, zero-extended; it is a plain IN (no CRC update).
+- IN PINS / MOV src PINS read 32 bits: bit k is pin `(in_base + k) mod 16`, so the 16-pin ring repeats.
+- MOV src PINDIRS reads the effective 16-bit `pins_oe` (absolute, zero-extended). MOV src PC reads the address of the executing MOV.
+- MOV to ISR sets `isr_cnt = 0`; MOV to OSR sets `osr_cnt = 0` (PIO).
+- OUT PINS/PINDIRS write only the low `out_count` bits of the shifted value; SET PINS/PINDIRS the low `set_count` bits of imm. Counts are 0-16, bases 0-15.
+- OUT/MOV to PC takes the value mod 256 and does not add 1; delay still applies.
+- Side-set OE: side pins have OE forced to 1 once any instruction has set side (side-set may not drive a pin whose direction was never set by SET PINDIRS; this is the chosen behaviour).
+- Non-running engines ignore the divider as well.
+- The hidden registers MATCHV, MATCHM, CRC enable and the coder-config/resync immediates are not in `snapshot()`; the contract keys above are fixed.
+- STUB state for P6b: JMP SE0 reads a stub `se0` (false), STUFF_ERR reads `flags["stuff_err"]`, LTX_EMPTY is true and LRX_AVAIL false while `ltx_cnt`/`lrx_cnt` are 0.

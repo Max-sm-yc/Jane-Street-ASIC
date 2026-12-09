@@ -33,7 +33,7 @@ def _rand_instr(rng: random.Random, op: Op) -> Instr:
         args["wait"] = 0 if args["clr"] else args["wait"]
     elif op is Op.CFG:
         sel = args["sel"] = rng.randrange(5)
-        masks = {0: 0x7FF, 1: 0x7FF, 2: 0x1, 3: 0x1F, 4: 0xFF}
+        masks = {0: 0x1FFF, 1: 0xFFF, 2: 0x1, 3: 0x1F, 4: 0xFF}
         imm = rng.randrange(masks[sel] + 1)
         if sel in (0, 1):
             imm = (imm & ~15) | rng.randrange(4)
@@ -46,7 +46,8 @@ def _rand_instr(rng: random.Random, op: Op) -> Instr:
 def test_constants():
     assert IMEM_DEPTH == 256
     assert TARGET_BITS == 9
-    assert len(Cond) == 18 and Cond.IRQ_SET == 17
+    assert len(Cond) == 20 and Cond.IRQ_SET == 17
+    assert Cond.LTX_EMPTY == 18 and Cond.LRX_AVAIL == 19
 
 
 def test_roundtrip_all_ops():
@@ -128,7 +129,7 @@ def test_reserved_encodings_raise_decode_passes():
     from polyglot.isa import CfgSel, WaitSrc
 
     cases = [
-        (Op.JMP, dict(cond=18, target=0)),
+        (Op.JMP, dict(cond=20, target=0)),
         (Op.JMP, dict(cond=31, target=0)),
         (Op.WAIT, dict(src=WaitSrc.EDGE, idx=3)),
         (Op.WAIT, dict(src=WaitSrc.IRQ, idx=8)),
@@ -157,8 +158,11 @@ def test_reserved_encodings_raise_decode_passes():
 def test_cfg_undefined_imm_bits_raise():
     from polyglot.isa import CfgSel
 
-    _bad(Op.CFG, sel=CfgSel.CODER_TX, imm=1 << 11)
-    _bad(Op.CFG, sel=CfgSel.CODER_RX, imm=1 << 11)
+    _bad(Op.CFG, sel=CfgSel.CODER_TX, imm=1 << 13)
+    _bad(Op.CFG, sel=CfgSel.CODER_RX, imm=1 << 12)
+    _bad(Op.CFG, sel=CfgSel.CODER_RX, imm=1 << 13)
+    for sel, bit in ((CfgSel.CODER_TX, 11), (CfgSel.CODER_TX, 12), (CfgSel.CODER_RX, 11)):
+        encode(Instr(Op.CFG, args=dict(sel=sel, imm=1 << bit)))
     _bad(Op.CFG, sel=CfgSel.CRC_CTL, imm=1 << 1)
     _bad(Op.CFG, sel=CfgSel.CRC_CTL, imm=1 << 7)
     encode(Instr(Op.CFG, args=dict(sel=CfgSel.CRC_CTL, imm=1)))
