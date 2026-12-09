@@ -22,7 +22,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          enc() { sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}' | head -c 3800; }
+          enc() { grep -vE '^(set_|create_clock|current_design|###)' | tail -n 40 | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}' | tail -c 3800; }
           n=0
           emit() { # title, file
             [ $n -ge 10 ] && return 0
@@ -31,15 +31,14 @@ jobs:
             echo "::error title=$1::$(tail -n 80 "$2" | enc)"
           }
           emit "flow.log" runs/wokwi/flow.log
-          emit "info.yaml" info.yaml
-          emit "user_config" src/user_config.json
-          for f in $(ls -t runs/wokwi/*/*.log 2>/dev/null | head -4); do emit "$(basename $(dirname $f))/$(basename $f)" "$f"; done
+          for f in $(ls -t runs/wokwi/5*/*.log 2>/dev/null | head -4); do emit "$(basename $(dirname $f))/$(basename $f)" "$f"; done
           if [ $n -lt 10 ]; then
             grep -rEh "ERROR|Error|\[ERROR|Traceback" runs/ src/ 2>/dev/null | head -n 60 > /tmp/errs.txt || true
             emit "error-grep" /tmp/errs.txt
           fi
           ls -R runs 2>/dev/null | head -n 60 > /tmp/ls.txt || true
-          emit "runs-listing" /tmp/ls.txt
+          grep -rh -B3 -A12 "PSM-0069" runs/wokwi/*irdrop*/ > /tmp/psm.txt 2>/dev/null || true
+          emit "psm" /tmp/psm.txt
           true
 
   precheck:
