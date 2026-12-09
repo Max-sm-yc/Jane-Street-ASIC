@@ -24,3 +24,7 @@ tt/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# sw
+*.egg-info/
+.pytest_cache/
