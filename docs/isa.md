@@ -35,11 +35,11 @@ Per-engine `EngineConfig` fields used by instructions:
 - `push_thresh`, `pull_thresh` (each 1..32): ISRF is `isr_cnt >= push_thresh`; OSRE is `osr_cnt >= pull_thresh`.
 - `in_shift_right`, `out_shift_right`: shift directions (see IN / OUT).
 - `side_count`: number of side-set pins.
-- CRC config registers: `width`, `poly`, `init`, `refin`, `refout`, `xorout`, `residue`. CRC_OK is true when the raw CRC register equals `residue`.
+- Two host-loaded CRC register banks, `crc_a` and `crc_b`. Each has `width`, `poly`, `init`, `refin`, `refout`, `xorout`, `residue`. This lets one program switch CRC parameters (for example USB CRC5 for tokens and CRC16 for data) with no protocol-named hardware. CFG CRC_CTL selects the active bank. CRC_OK is true when the raw CRC register equals the active bank's `residue`.
 
 ## Reserved encodings
 
-Reserved: JMP cond >= 18; WAIT src=EDGE with idx > 2; WAIT src=IRQ with idx > 7; MOV op=3; IRQ with clr=1 and wait=1; CFG sel 5-15; CFG coder mode 5-15 (CODER_TX/CODER_RX); CFG CRC_CTL poly 5-7; any CFG imm bit not defined for its sel.
+Reserved: JMP cond >= 18; WAIT src=EDGE with idx > 2; WAIT src=IRQ with idx > 7; MOV op=3; IRQ with clr=1 and wait=1; CFG sel 5-15; CFG coder mode 5-15 (CODER_TX/CODER_RX); any CFG imm bit not defined for its sel.
 
 Golden model raises IllegalInstruction; hardware behavior undefined; the assembler never emits them. `encode` raises `ValueError`; `decode` returns them as-is.
 
@@ -83,7 +83,7 @@ Conditions (`Cond`):
 | 9 | ISRF | `isr_cnt >= push_thresh` |
 | 10 | MATCH | `(ISR & MATCHM) == MATCHV` (see SET: only ISR[14:0] is tested) |
 | 11 | NOT_MATCH | `(ISR & MATCHM) != MATCHV` |
-| 12 | CRC_OK | raw CRC register == CRC `residue` |
+| 12 | CRC_OK | raw CRC register == active bank's `residue` |
 | 13 | NOT_CRC_OK | not CRC_OK |
 | 14 | SE0 | line decoder reports SE0 (both differential lines low) |
 | 15 | STUFF_ERR | RX decoder flagged a bit-stuff violation (sticky until read by this cond) |
@@ -91,7 +91,7 @@ Conditions (`Cond`):
 | 17 | IRQ_SET | any IRQ flag set |
 
 ### TMR
-TMR is a 15-bit down-counter. On every engine tick (divider tick) it decrements by 1 if nonzero, regardless of the current instruction, and saturates at 0. Written by SET TMR.
+TMR is a 15-bit down-counter. On every engine tick (divider tick) it decrements by 1 if nonzero, regardless of the current instruction, and saturates at 0. Written by SET TMR. If SET TMR executes on the same tick as the per-tick decrement, the SET wins: TMR equals `imm` after that tick, with no decrement applied.
 
 ### WAIT
 `src` (`WaitSrc`): 0 PIN (input pin `idx`), 1 GPIO (absolute GPIO `idx`), 2 IRQ (IRQ flag `idx`, 0-7; clears the flag when `pol`=1 and satisfied), 3 EDGE (line-decoder edge event; `idx` 0 any edge, 1 rising, 2 falling; idx > 2 reserved). The wait condition is true when the source equals `pol`.
@@ -108,7 +108,7 @@ Entering a WAIT with TMR == 0 and a false condition therefore branches to `alt` 
 
 IN shifts `count` bits from `src` (`InSrc`: PINS, X, Y, NULL, ISR, OSR, LINE, CRC) into ISR and adds `count` to `isr_cnt`. The source bits are the low `count` bits of the source's current value (legal for ISR and OSR as sources). With `in_shift_right`=1: `ISR = (ISR >> count) | (src_bits << (32 - count))`; the low bits of ISR leave, the new bits enter at the top. With `in_shift_right`=0: `ISR = ((ISR << count) | src_bits) mod 2^32`; the top bits of ISR leave, the new bits enter at the bottom. For `count`=32 ISR becomes src_bits.
 
-OUT shifts `count` bits out of OSR to `dst` (`OutDst`: PINS, X, Y, NULL, PINDIRS, PC, ISR, LINE) and adds `count` to `osr_cnt`. With `out_shift_right`=1 the value output is OSR[count-1:0] (low bits) and `OSR >>= count` (zeros enter at the top). With `out_shift_right`=0 the value output is OSR[31:32-count] (top bits, right-aligned) and `OSR = (OSR << count) mod 2^32` (zeros enter at the bottom). OUT to PC sets `pc = value mod IMEM_DEPTH`; that is a jump. OUT to X/Y/ISR writes the value zero-extended (OUT ISR does not change `isr_cnt`). OUT to NULL discards.
+OUT shifts `count` bits out of OSR to `dst` (`OutDst`: PINS, X, Y, NULL, PINDIRS, PC, ISR, LINE) and adds `count` to `osr_cnt`. With `out_shift_right`=1 the value output is OSR[count-1:0] (low bits) and `OSR >>= count` (zeros enter at the top). With `out_shift_right`=0 the value output is OSR[31:32-count] (top bits, right-aligned) and `OSR = (OSR << count) mod 2^32` (zeros enter at the bottom). OUT to PC sets `pc = value mod IMEM_DEPTH`; that is a jump. OUT to X/Y/ISR writes the value zero-extended. OUT ISR with count n sets `isr_cnt = n` (PIO semantics). There is no OUT OSR. IN ISR is a normal shift and `isr_cnt += n`, saturating at 32. OUT to NULL discards.
 
 LINE is the line-coder bit port.
 
@@ -139,14 +139,14 @@ Runtime mode switch. `sel` (`CfgSel`) selects the unit; `imm` is 14 bits. Layout
 |---|---|---|
 | 0 | CODER_TX | [3:0] mode: 0 NRZ, 1 NRZI, 2 MANCHESTER, 3 MANCHESTER_INV, 4 NRZI_STUFF (NRZI + 6-ones bit stuffing); 5-15 reserved. [4] invert output. [5] idle level. [13:6] 0 |
 | 1 | CODER_RX | [3:0] mode (same codes as CODER_TX). [4] invert input. [13:5] 0 |
-| 2 | CRC_CTL | [2:0] poly select: 0 CRC5_USB, 1 CRC16_USB, 2 CRC16_CCITT, 3 CRC32, 4 CRC8; 5-7 reserved. [3] reflect_in. [4] reflect_out. [5] init_ones. [6] xorout_ones. [13:7] 0 |
+| 2 | CRC_CTL | [0] bank: 0 = `crc_a`, 1 = `crc_b`. [13:1] reserved, must be 0 |
 | 3 | RESYNC | [3:0] max phase correction per edge in ticks (0 disables). [4] hard_sync_on_first_edge. [13:5] 0 |
 | 4 | DIV_FRAC | [13:0] fractional clock divider = imm / 2^14 (added to SET DIV integer part) |
 
-CRC_CTL selects among built-in presets and the runtime reflect/init/xorout bits; the EngineConfig CRC registers (`width`, `poly`, `init`, `refin`, `refout`, `xorout`, `residue`) hold the host-loaded values that CRC_CTL bits modify at runtime: poly select picks `width`/`poly`, reflect_in/reflect_out override `refin`/`refout`, init_ones sets `init` to all ones, xorout_ones sets `xorout` to all ones. `residue` is always host-loaded.
+CRC_CTL only selects the active bank. The bank switch takes effect on the next bit. It does not reset the CRC register; CRC RESET loads the active bank's `init`. Width, poly, refin, refout, xorout and residue come only from the host-loaded bank and cannot be changed at runtime.
 
 ### CRC
-`op` (`CrcOp`): 0 RESET (load init value), 1 ENABLE (CRC register updates on each bit passing through LINE), 2 DISABLE, 3 EMIT (shift the CRC register out via the line port as the next bits to transmit).
+`op` (`CrcOp`): 0 RESET (load the active bank's `init`), 1 ENABLE (CRC register updates, with the active bank's parameters, on each bit passing through LINE), 2 DISABLE, 3 EMIT (shift the CRC register out via the line port as the next bits to transmit).
 
 ### JTAB
 `pc = (base + ISR[lo+width-1:lo]) mod IMEM_DEPTH`. `width` raw 0-7; 0 means 8. `lo` 0-31; bits beyond ISR bit 31 read as 0. Used for table dispatch on a received symbol.
@@ -172,4 +172,5 @@ There are no generic `Src`/`Dst` enums.
 ## Changelog / open questions
 
 - v1: the original brief gave SET `imm(16)`, but dst(3)+imm(16) = 19 bits exceeds the 18-bit operand, so SET uses `imm(15)`. Open for the Dec 12 gate.
-- Provisional semantics (SE0, STUFF_ERR, CFG layouts, CRC_CTL preset interplay) await the line-coder, CRC and divider tasks.
+- Provisional semantics (SE0, STUFF_ERR, CFG layouts) await the line-coder, CRC and divider tasks.
+- Round 2: CRC_CTL is now only a bank select between host-loaded `crc_a` and `crc_b`; the poly-select, reflect, init_ones and xorout_ones fields were removed.

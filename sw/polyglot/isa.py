@@ -227,12 +227,11 @@ def _check(name: str, value: int, width: int, limit: int | None = None) -> int:
 EDGE_IDX_MAX = 2
 MAX_COND = Cond.IRQ_SET
 MAX_CODER_MODE = 4
-MAX_CRC_POLY = 4
 # CfgSel -> mask of defined imm bits (all other bits must be 0).
 CFG_IMM_MASK = {
     CfgSel.CODER_TX: 0x003F,
     CfgSel.CODER_RX: 0x001F,
-    CfgSel.CRC_CTL: 0x007F,
+    CfgSel.CRC_CTL: 0x0001,
     CfgSel.RESYNC: 0x001F,
     CfgSel.DIV_FRAC: 0x3FFF,
 }
@@ -260,8 +259,6 @@ def _check_reserved(i: Instr) -> None:
             raise ValueError(f"CFG {CfgSel(sel).name} imm {imm:#x} has undefined bits set")
         if sel in (CfgSel.CODER_TX, CfgSel.CODER_RX) and (imm & 15) > MAX_CODER_MODE:
             raise ValueError(f"CFG coder mode {imm & 15} reserved")
-        if sel == CfgSel.CRC_CTL and (imm & 7) > MAX_CRC_POLY:
-            raise ValueError(f"CFG CRC poly {imm & 7} reserved")
 
 
 def encode(i: Instr) -> int:
