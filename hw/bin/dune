@@ -1,0 +1,5 @@
+(executable
+ (name gen)
+ (libraries hardcaml fetch_stub)
+ (flags
+  (:standard -warn-error -a)))

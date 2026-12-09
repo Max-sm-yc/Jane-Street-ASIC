@@ -28,3 +28,4 @@ Thumbs.db
 # sw
 *.egg-info/
 .pytest_cache/
+hw/_build/

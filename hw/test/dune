@@ -1,0 +1,8 @@
+(library
+ (name test_fetch_stub)
+ (libraries hardcaml fetch_stub)
+ (inline_tests)
+ (preprocess
+  (pps ppx_jane))
+ (flags
+  (:standard -warn-error -a)))

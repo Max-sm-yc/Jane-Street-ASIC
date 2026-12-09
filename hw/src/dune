@@ -1,0 +1,5 @@
+(library
+ (name fetch_stub)
+ (libraries hardcaml)
+ (flags
+  (:standard -warn-error -a)))
