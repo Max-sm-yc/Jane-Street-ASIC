@@ -229,8 +229,8 @@ MAX_COND = Cond.IRQ_SET
 MAX_CODER_MODE = 4
 # CfgSel -> mask of defined imm bits (all other bits must be 0).
 CFG_IMM_MASK = {
-    CfgSel.CODER_TX: 0x003F,
-    CfgSel.CODER_RX: 0x001F,
+    CfgSel.CODER_TX: 0x07FF,
+    CfgSel.CODER_RX: 0x07FF,
     CfgSel.CRC_CTL: 0x0001,
     CfgSel.RESYNC: 0x001F,
     CfgSel.DIV_FRAC: 0x3FFF,
