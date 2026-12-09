@@ -34,12 +34,10 @@ Polyglot is our entry to the Jane Street protocol-emulator ASIC competition: IHP
 
 ## Current state
 - **2026-12-09:** design approved and pushed. Work continues on the second computer.
-- **Next steps:**
-  1. Install WSL2 Ubuntu on the new machine (`wsl --install -d Ubuntu-24.04`, needs admin and a reboot) and clone the repo into `~/`.
-  2. Invoke `superpowers:writing-plans` on the design doc. Save the plan to `docs/superpowers/plans/` and push it.
-  3. Run the Dec 9–12 spike:
-     - set up the environment
-     - get a Hardcaml design with an SRAM macro through hardening in 8x4, passing precheck
-     - measure area per engine and timing
-     - decide the HDL and engine count
-     - write ISA v1
+- **2026-12-09 (second computer):** implementation plan written and pushed: `docs/superpowers/plans/2026-12-09-polyglot-roadmap.md`. It details Phase 0 (spike, Dec 12 gate) and Phase 1 (Python ISA, model and assembler). Phases 2–6 each get their own plan file when they start.
+- This machine has no WSL yet and no `gh`. It does have git and Python 3.12. The clone is in OneDrive, which is fine for docs and pure-Python work only.
+- **Next steps (see the plan):**
+  1. Task 0 Step 4 (PM, admin): install WSL2 Ubuntu 24.04, install Claude Code inside it, and clone into `~/polyglot`.
+  2. Track A, Task A1: port the TT template and the SRAM example, then get the gds and precheck jobs green in GitHub Actions. This needs no WSL.
+  3. Track P, Tasks P1–P9: the Python package `sw/polyglot`. This needs no WSL.
+  4. Tasks A2–A5 (WSL): toolchain, Hardcaml fetch-loop stub hardened, area per engine, then the Dec 12 gate decision.
