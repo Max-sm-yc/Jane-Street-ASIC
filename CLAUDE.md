@@ -33,11 +33,30 @@ Polyglot is our entry to the Jane Street protocol-emulator ASIC competition: IHP
 - Line endings are LF, enforced by `.gitattributes`.
 
 ## Current state
-- **2026-12-09:** design approved and pushed. Work continues on the second computer.
-- **2026-12-09 (second computer):** implementation plan written and pushed: `docs/superpowers/plans/2026-12-09-polyglot-roadmap.md`. It details Phase 0 (spike, Dec 12 gate) and Phase 1 (Python ISA, model and assembler). Phases 2–6 each get their own plan file when they start.
-- This machine has no WSL yet and no `gh`. It does have git and Python 3.12. The clone is in OneDrive, which is fine for docs and pure-Python work only.
-- **Next steps (see the plan):**
-  1. Task 0 Step 4 (PM, admin): install WSL2 Ubuntu 24.04, install Claude Code inside it, and clone into `~/polyglot`.
-  2. Track A, Task A1: port the TT template and the SRAM example, then get the gds and precheck jobs green in GitHub Actions. This needs no WSL.
-  3. Track P, Tasks P1–P9: the Python package `sw/polyglot`. This needs no WSL.
-  4. Tasks A2–A5 (WSL): toolchain, Hardcaml fetch-loop stub hardened, area per engine, then the Dec 12 gate decision.
+- **2026-12-09:** design approved. Implementation plan: `docs/superpowers/plans/2026-12-09-polyglot-roadmap.md`.
+- **Done (2026-12-09, all pushed):**
+  - **A1:** the TT 8x4 flow with an IHP SRAM macro is green in CI (gds, precheck, gl_test, viewer). GitHub Pages is enabled.
+  - **P1–P6:** the Python golden model in `sw/polyglot`: ISA v1, CRC, divider, line coder, and the engine with its LINE port. `cd sw && python -m pytest -q` passes 112 tests. `docs/isa.md` is the binding executable spec, including its "Model decisions" and "Changelog" sections.
+  - **A3-CI:** a Hardcaml fetch-loop stub (`hw/`) with `RM_IHPSG13_1P_256x32_c2_bm_bist` as `core.imem0`. It is generated in CI (`.github/workflows/hw.yaml`) and hardened at 8x4 with a 14 ns clock: precheck and GL green.
+    - Fetch-path slack is 5.716 ns at 14 ns (slow corner). The macro's clk-to-Q is 5.52 ns.
+    - Stdcell area is 34.5k um2 (1758 cells). The 256x32 macro is 49.5k um2. The core is 1.208 mm2.
+    - Numbers are in `docs/research/spike-results.md`, section "A3 (CI)".
+- **Open risks:**
+  - **IR drop:** `RUN_IRDROP_REPORT` is 0. With it on, the run fails with PSM-0043 (shorted VPWR at `core.imem0`) and PSM-0069. Two fixes were tried. The macro x-offset and `FP_PDN_VOFFSET` alignment are untried. This is a Dec 12 gate item.
+  - Hardcaml reset is generated as async. Decide sync vs. async in Phase 2.
+- **Rulings made during execution** (also recorded in `docs/isa.md`):
+  - SET imm is 15 bits.
+  - There are two host-loaded CRC banks (crc_a and crc_b), selected by CFG CRC_CTL.
+  - Coder mode 4 was removed; stuffing is set orthogonally via stuff_len.
+  - SE0 is queued.
+  - Cond 18 is LTX_EMPTY, 19 is LRX_AVAIL and 20 is NOT_LTX_EMPTY.
+  - The Chip applies a 2-flop input sync.
+  - Pin priority is line, then side, then OUT/SET.
+- **Tooling:**
+  - `gh` is authenticated on this PC at `"/c/Program Files/GitHub CLI/gh.exe"`; it is not on PATH in old shells.
+  - The PM is installing WSL2 Ubuntu 24.04, with passwordless sudo inside WSL. Claude drives WSL from Windows with `wsl -d Ubuntu-24.04 -- bash -lc ...`. The repo goes in `~/polyglot` inside WSL.
+- **Next steps:**
+  1. Set up the WSL toolchain (plan Task A2): Docker, opam with OCaml 5 and hardcaml, oss-cad-suite, cocotb, sigrok-cli, tt-support-tools, LibreLane (CI uses v3.1.0rc1) and the IHP PDK. Clone into `~/polyglot`. Configure git in WSL to use the Windows credential manager.
+  2. **A4:** measure engine skeleton area with yosys against the IHP liberty.
+  3. **A5:** the Dec 12 gate decision: HDL, N_ENGINES, IMEM/DMEM sizes, and the IR-drop fix or a documented rationale.
+  4. **P7–P9:** chip model, `pasm` assembler, UART/SPI firmware. Then write the Phase 2 plan.
