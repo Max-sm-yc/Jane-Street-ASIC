@@ -7,7 +7,8 @@ The chip has several cycle-exact bit engines, in the spirit of PIO but extended.
 ## Status
 - **2026-12-09:** design approved. See [`docs/superpowers/specs/2026-12-09-polyglot-design.md`](docs/superpowers/specs/2026-12-09-polyglot-design.md).
 - **2026-12-09:** implementation plan written. See [`docs/superpowers/plans/2026-12-09-polyglot-roadmap.md`](docs/superpowers/plans/2026-12-09-polyglot-roadmap.md).
-- **Next:** the Dec 9–12 spike. First, get the Tiny Tapeout flow with an SRAM macro green in CI. In parallel, build the Python ISA, golden model and assembler.
+- **2026-12-10:** the Dec 12 gate and floorplan/routability spikes are done. The RTL language is now SystemVerilog (the Hardcaml stub is kept as a spike). Baseline is 2 engines at 60 MHz; 3 is a stretch. The Python golden model, `pasm` assembler and 29 property tests exist (481 tests pass). The engine RTL has not been written yet; the only hardened designs are spike stubs and skeletons.
+- **Next:** the host interface and firmware (UART, SPI), then the SystemVerilog engine RTL with lockstep co-simulation against the Python model. Handoff details are in `CLAUDE.md`.
 
 ## Resuming on a new machine
 1. Clone this repo.
