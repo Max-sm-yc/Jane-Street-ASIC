@@ -21,3 +21,16 @@ Verdicts from the Opus judge reviews (see judge-review.md), with the actions tak
   - A4 adds a DMEM-size area measurement and the IR-drop investigation.
   - The Phase 2 plan becomes a vertical slice with TDM DMEM.
   - A write-up notebook starts now.
+
+## Review #2: before the Dec 12 gate (after A3 and A4)
+- **Scores:** flexibility 7, novelty 6, verification 3, write-up 2, protocols 2, area/GDS 4. **Rank: middle; top-10 potential if the Phase 2 slice lands by Dec 19.**
+- **Gate verdict:** Hardcaml PASS. IR-drop criterion rewritten (see spike-results A5). Density range corrected (stdcell density in the free area). Fallback ladder added (FIFO depth 4 to 2, `PL_TARGET_DENSITY_PCT` 65-70, N = 2).
+- **Top 3 changes:**
+  - (1) P7-P9 (assembler plus UART/SPI firmware) before Phase 2 RTL.
+  - (2) Spec and model the host regmap, the simultaneous start mask, single-step/exec, DMEM rings with host-configurable base/size, FIFO chaining (engine k `rx_fifo` feeding engine j `tx_fifo`, config-level), and fix the FIFO depth.
+  - (3) Start the write-up now.
+- **Penalty risks:**
+  - Claimed actions that were not done.
+  - Ethernet claims with no buffer path.
+  - Overclaiming the bridge.
+- **Actions taken:** task A5 (gate record, `EngineConfig.fifo_depth`, this log, `docs/writeup/notebook.md`); P7 expanded with item (2); the write-up notebook started.

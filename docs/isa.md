@@ -35,6 +35,7 @@ Per-engine `EngineConfig` fields used by instructions:
 - `push_thresh`, `pull_thresh` (each 1..32): ISRF is `isr_cnt >= push_thresh`; OSRE is `osr_cnt >= pull_thresh`.
 - `in_shift_right`, `out_shift_right`: shift directions (see IN / OUT).
 - `side_count`: number of side-set pins.
+- `fifo_depth` (2 or 4, default 4): words held by each of `tx_fifo` and `rx_fifo`. It mirrors a build-time hardware parameter; the Dec 12 gate fallback ladder drops it from 4 to 2 to save area. Any other value raises `ValueError`.
 - Two host-loaded CRC banks, `crc_a` and `crc_b`. Each bank has its own parameters (`width`, `poly`, `init`, `refin`, `refout`, `xorout`, `residue`) AND its own CRC register (`crc_reg_a`, `crc_reg_b`). This lets one program switch CRC parameters (for example USB CRC5 for tokens and CRC16 for data) with no protocol-named hardware and no lossy state sharing. CFG CRC_CTL selects the active bank. CRC ops and CRC_OK act on the active bank. CRC_OK is true when the active bank's raw register equals its `residue`. The default `EngineConfig` banks are inert: width 32, poly 0, init 0, xorout 0, residue 0, refin and refout false. The protocol presets (`CRC5_USB`, `CRC16_USB`, `CRC32_ETH`, `CRC15_CAN`, `CRC8_MAXIM`) live in `sw/polyglot/crc.py` as library constants for tests and firmware; they are not defaults.
 
 ## Reserved encodings
@@ -206,6 +207,7 @@ The golden model is the cycle-accurate spec. The RTL is compared against `Engine
   - outputs and config state: irq_set, irq_clr, matchv, matchm, crc_en, crc_bank, side_on, side_pins, coder_tx_imm, coder_rx_imm (the 11-bit coder part), resync_imm, line_tx_en, force_imm, line_rx_en, running, div_int, div_frac
   - line state: ltx_buf and lrx_buf (tuples, oldest first), tx_sent (a bit was sent since line_tx_en or the last line force), line_out (the (p, n) the TX coder drove), prev_in (in_base sample of the previous tick, for WAIT EDGE), rs_prev (in_base sample of the previous clk, for RESYNC), tx_state = (level, ones, slot, second, stuff_pending), rx_state = (prev, ones, slot, first, hunting, both_low)
   - `force_pending` and `force_active` (queued line force, see LINE port) are also in the snapshot. `force_imm` is the 4-bit LINE_FORCE register (en, p, n, release_oe); it replaces v1's `force_se0` in the co-sim contract keys (listed above).
+  - `fifo_depth` is configuration, not state: it is not a snapshot key, but the RTL build must use the same depth as the model `EngineConfig` it is compared with (the `tx_fifo` and `rx_fifo` tuples are at most `fifo_depth` long).
   - Reset values: everything is 0/false/empty/(0,0) except: osr_cnt = 32; div_int, div_frac = EngineConfig values (div_int default 1); crc_reg_a and crc_reg_b = their bank's `init`; coder_tx_imm, coder_rx_imm = the EngineConfig coder configs encoded as CFG words; resync_imm = EngineConfig.resync; tx_state level = TX idle level (diff mode: the idle level, i.e. `1 ^ invert`), rx_state prev = RX idle level, rx_state hunting = 1; running = constructor argument (default true).
 
 ### Per-clk order
@@ -243,7 +245,7 @@ step(pins_in, irq):
 - WAIT IRQ with pol=1 clears the flag via `irq_clr` when satisfied.
 
 ### FIFOs, autopush, autopull
-- `tx_fifo` and `rx_fifo` hold 4 words (a `collections.deque`; the host fills `tx_fifo`).
+- `tx_fifo` and `rx_fifo` each hold `EngineConfig.fifo_depth` words (2 or 4, default 4; a `collections.deque`; the host fills `tx_fifo`). The model enforces the depth on `rx_fifo` (a full rx FIFO stalls a blocking PUSH, or drops a non-blocking PUSH and sets `overflow`). The host or test code must not overfill `tx_fifo`; the model does not check it. With depth 2 a blocking PUSH stalls after 2 pushes.
 - Autopush (EngineConfig `autopush`): after an IN, if the new `isr_cnt >= push_thresh`, a blocking PUSH happens in the same instruction. If the rx FIFO is full the instruction stalls before the IN takes effect (no state change) and the whole IN is retried.
 - Autopull (`autopull`): before an OUT (any dst), if `osr_cnt >= pull_thresh` and the tx FIFO has data, it pulls first (`OSR = pop`, `osr_cnt = 0`) then performs the OUT. If the FIFO is empty the OUT stalls without effect.
 - PUSH/PULL `if_fullempty` not satisfied: no-op, completes, registers untouched.

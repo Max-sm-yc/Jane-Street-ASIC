@@ -19,7 +19,7 @@ from .isa import (IMEM_DEPTH, CfgSel, Cond, CrcOp, InSrc, Instr, MovOp, MovReg,
                   OutDst, SetDst, SetrDst, WaitSrc, check_reserved, decode)
 
 M32 = 0xFFFFFFFF
-FIFO_DEPTH = 4
+FIFO_DEPTHS = (2, 4)
 NPINS = 16
 TMR_MAX = 0xFFFF
 MATCH_MASK = 0xFFFF
@@ -52,8 +52,11 @@ class EngineConfig:
     in_shift_right: bool = True
     out_shift_right: bool = True
     resync: int = 0  # initial CFG RESYNC imm (P6b)
+    fifo_depth: int = 4  # words in each of rx/tx FIFO: 2 or 4
 
     def __post_init__(self):
+        if self.fifo_depth not in FIFO_DEPTHS:
+            raise ValueError("fifo_depth must be 2 or 4")
         for n in ("in_base", "set_base", "side_base", "out_base", "jmp_pin"):
             if not 0 <= getattr(self, n) < NPINS:
                 raise ValueError(f"{n} must be 0..15")
@@ -323,7 +326,7 @@ class Engine:
              InSrc.OSR: lambda: self.osr,
                  InSrc.CRC: lambda: self.crc.value()}[InSrc(src)]()
         cfg = self.cfg
-        full = len(self.rx_fifo) >= FIFO_DEPTH
+        full = len(self.rx_fifo) >= self.cfg.fifo_depth
         if cfg.autopush and full and min(32, self.isr_cnt + n) >= cfg.push_thresh:
             return None  # stall before the IN takes effect; retried
         self._shift_in(v & _mask(n), n)
@@ -379,7 +382,7 @@ class Engine:
         if a["dir"] == 0:  # PUSH
             if a["if_fullempty"] and self.isr_cnt < cfg.push_thresh:
                 return self._next
-            if len(self.rx_fifo) >= FIFO_DEPTH:
+            if len(self.rx_fifo) >= self.cfg.fifo_depth:
                 if a["block"]:
                     return None
                 self.flags["overflow"] = True

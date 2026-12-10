@@ -339,6 +339,19 @@ def test_blocking_push_full_stalls_no_delay():
     assert e.x == 1
 
 
+def test_fifo_depth_2_blocking_push_stalls_after_two():
+    e = eng([setx(5), I(Op.IN, src=1, count=4), I(Op.PUSHPULL, dir=0, block=1),
+             I(Op.JMP, cond=0, target=1)], fifo_depth=2)
+    run(e, 20)
+    assert len(e.rx_fifo) == 2 and e.stalled and e.pc == 2
+    e.rx_fifo.popleft()
+    run(e, 1)
+    assert len(e.rx_fifo) == 2 and not e.stalled
+    with pytest.raises(ValueError):
+        EngineConfig(fifo_depth=3)
+    assert EngineConfig().fifo_depth == 4
+
+
 def test_nonblocking_push_full_sets_overflow():
     e = eng([I(Op.PUSHPULL, dir=0, block=0)])
     e.rx_fifo.extend([1, 2, 3, 4])

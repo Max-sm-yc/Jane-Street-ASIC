@@ -167,3 +167,40 @@ Findings:
 - The dev4 numbers are weak evidence: the grid still has unconnected shapes (macro rails `sram/VDD!` unconnected per PSM-0039) and there is no `VSRC_LOC_FILES`. Read them as "no gross drop", not as signoff.
 - Per the timebox rule (upstream fails): no config-fix attempts on our own design. Own harden attempts used: 1 (P1, a flow-version change). Upstream runs used: 3 (each about 2 min; U3 needed the dev4 image pull). Untried: patching `odb_stripes.py` so no VPWR Metal4 stripe touches the macro VDD!/VDDARRAY! shapes at y 77.4-83.5 (macro-local, not placement dependent). `FP_PDN_VOFFSET` or macro x offset cannot help: upstream uses the same values and still fails.
 - Decision: `RUN_IRDROP_REPORT` stays 0 in `src/config.json` (CI flow is rc1). Draft question in `docs/research/ir-drop-question.md` (not sent). To get an IR report, use a separate venv with `librelane==3.1.0.dev4` and set the flag locally; do not commit it.
+
+## A5: Dec 12 gate decision
+
+Gate date Dec 12. Normative. Inputs: A3 and A4 above, `hw/area/placement.py`.
+
+### HDL: Hardcaml. PASS
+- Evidence: the A3 stub with the 256x32 macro hardens at 8x4 with precheck green and GL sim green (run 48433606987).
+- The fetch path is SRAM CLK to Q, then next-PC, then `A_ADDR`. Its slack is 5.716 ns at 14 ns, i.e. 8.39 ns at 16.67 ns.
+
+### Engine count: N_ENGINES = 3 (target)
+`N_ENGINES` is a Hardcaml parameter.
+- Density ruling: density is measured as stdcell density in the free (non-macro) area, which must stay <= 60 %. This replaces the plan's macro-inclusive 60 % formula, because macros do not consume placement density.
+- Estimate for N = 3 with the 512x32 DMEM: 57 % at the skeleton floor, about 62 % at +10 % engine area and about 66-67 % at +20 % (engine area scaled, host IF unchanged).
+- Fallback ladder, applied in order and frozen at the first full real-engine harden in Phase 2 (target Dec 18):
+  1. FIFO depth 4 to 2. This saves about 4.4 points of density.
+  2. Raise `PL_TARGET_DENSITY_PCT` to 65-70.
+  3. N = 2.
+- N = 4 is ruled out: 78-97 % density, and no 1P 128-word macro exists.
+
+### Memories
+- IMEM: a private `RM_IHPSG13_1P_256x32_c2_bm_bist` per engine.
+- DMEM: one `RM_IHPSG13_1P_512x32_c2_bm_bist`. Fixed TDM slots (slot = cycle mod N). Ring base and size are host-configurable per engine and per direction, so one engine can own a 1518-byte frame buffer. 1024x32 is used only if density allows.
+
+### Macro placement
+At most 3 macro columns, at x = 3.36, 452.96 and 902.56 um. Stacked macros share an x. The full table is in "A4 (gate inputs)", Part 2 above (reproduce with `hw/area/placement.py`).
+
+### IR drop
+- `RUN_IRDROP_REPORT` stays 0.
+- The failure is a LibreLane 3.1.0rc1 flow issue: the unmodified upstream TT SRAM example fails identically (A4 Part 3, runs U1 and U2).
+- Rewritten gate criterion: the PSM unconnected and short lists are no worse than the upstream example on the same flow, the LVS step passes in the harden log, and precheck is green.
+- A question is to be posted to the TT Discord (draft in `docs/research/ir-drop-question.md`). That is a PM action.
+
+### Phase 2
+A vertical slice: one engine, the SPI host, lockstep co-sim against `snapshot()`, and UART decoded by sigrok on the GL netlist. Replicate to N after that.
+
+### Model follow-up done in A5
+`EngineConfig.fifo_depth` (2 or 4, default 4) replaces the constant `FIFO_DEPTH`, so the ladder step 1 is a config change in the model and a parameter change in Hardcaml.
