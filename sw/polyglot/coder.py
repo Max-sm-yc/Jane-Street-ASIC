@@ -2,7 +2,8 @@
 
 Pin convention: a symbol slot is a (p, n) pair. With ``diff`` the pair is
 (level, 1-level); without it n is always 0. Logical level L maps to
-p = L ^ invert. USB: J = (1, 0), K = (0, 1), idle = J (idle=1), SE0 = (0, 0).
+p = L ^ invert. The diff idle level is (1, 0), the non-idle level (0, 1), and both-low is (0, 0).
+Example (USB mapping): J = idle, K = non-idle, SE0 = both-low.
 
 Encodings: NRZ (level = bit), NRZI (USB: 0 = transition, 1 = no transition),
 MANCH (2 slots per bit, IEEE 802.3: 1 = low->high, i.e. first half 0, second
@@ -16,21 +17,21 @@ call consumes a data bit:
 * True : pass the next bit (or None to drive/force idle, resetting state).
 * False: the call is mid-Manchester-bit (2nd half) or inserts a stuff bit; the
   ``bit`` argument is ignored and NOT consumed (hold the bit for the next call).
-``step(None, se0=True)`` drives SE0 (0, 0) (EOP) and then resets to idle;
+``step(None, se0=True)`` drives both-low (0, 0) and then resets to idle;
 ``idle()`` forces idle without emitting a slot. Stuffing is decided right
 after the stuff_len-th 1, so a trailing run of stuff_len 1s is followed by a
 stuff slot (need_bit False) like USB hardware.
 
 RX: ``step(p, n)`` returns the decoded bit, or None for: a stuffed bit, the
-first Manchester half, an invalid Manchester pair, SE0, a line error, idle
+first Manchester half, an invalid Manchester pair, a both-low slot, a line error, idle
 while hunting, or a stuff error.
-Idle-hunt: after SE0 RX returns None for every slot equal to the idle level
+Idle-hunt: after a both-low slot RX returns None for every slot equal to the idle level
 and resumes decoding at the first slot that differs from idle; that slot's
-NRZI reference is the idle level (so a USB EOP then J idle gives no bits).
+NRZI reference is the idle level (so a both-low slot then idle gives no bits; e.g. USB EOP then J).
 Diff mode: a non-complementary (1,1) pair returns None and sets sticky
-``line_err`` (cleared by ``clear_line_err()``); (0,0) is SE0.
+``line_err`` (cleared by ``clear_line_err()``); (0,0) is both-low.
 Manchester alignment (which slot is first) is the caller's job: the first
-slot after reset/SE0 is treated as the first half. ``se0`` mirrors the latest
+slot after reset/both-low is treated as the first half. ``se0`` mirrors the latest
 slot ((0,0) in diff mode, else False). ``stuff_err`` is set when stuff_len+1
 consecutive 1s are seen and stays set until ``clear_stuff_err()``.
 

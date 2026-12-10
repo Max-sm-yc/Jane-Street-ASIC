@@ -682,3 +682,27 @@ def test_set_div_zero_ticks_every_clk():
     for k in range(1, 6):
         e.step(0, 0)
         assert e.x == k  # one instruction per clk from now on
+
+
+def test_uart_1200_baud_tx_bit_period_div_50000():
+    # 60 MHz / 1200 baud: one engine tick per bit at div 50000
+    prog = [I(Op.SETR, dst=SetrDst.DIV, imm=50000),
+            I(Op.SET, dst=SetDst.PINDIRS, imm=1), I(Op.SET, dst=SetDst.PINS, imm=1),
+            I(Op.SET, dst=SetDst.PINS, imm=0)]            # start bit
+    prog += [I(Op.OUT, dst=OutDst.PINS, count=1)] * 8      # data, LSB first
+    prog += [I(Op.SET, dst=SetDst.PINS, imm=1),            # stop bit
+             I(Op.JMP, cond=Cond.ALWAYS, target=13)]
+    e = eng(prog, set_base=0, set_count=1, out_base=0, out_count=1)
+    e.osr, e.osr_cnt = 0xA5, 0
+    levels = []
+    for _ in range(50000 * 14):
+        e.step(0, 0)
+        levels.append(e.pins_out & 1)
+    edges = [k for k in range(1, len(levels)) if levels[k] != levels[k - 1]]
+    assert len(edges) >= 5
+    gaps = [b - a for a, b in zip(edges, edges[1:])]
+    assert all(g % 50000 == 0 for g in gaps)
+    start = next(k for k in edges if levels[k] == 0)
+    assert levels[start - 1] == 1 and levels[start] == 0  # falling start edge
+    byte = sum(levels[start + 50000 * (k + 1) + 25000] << k for k in range(8))
+    assert byte == 0xA5 and levels[start + 50000 * 9 + 25000] == 1
