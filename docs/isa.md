@@ -1,6 +1,6 @@
 # Polyglot ISA v1.1
 
-Executable spec. Source of truth for values: `sw/polyglot/isa.py`. Revisable only at the Dec 12 gate. v1.1 is the Dec 12 gate revision (see Changelog).
+Executable spec. Source of truth for values: `sw/polyglot/isa.py`. Revisable only at the Dec 12 gate. v1.1 is the Dec 12 gate revision; v1.2 adds hardware wrap (see Changelog).
 
 ## Word format (32 bits)
 
@@ -186,6 +186,7 @@ There are no generic `Src`/`Dst` enums.
   - Generic queued line force replaces the USB-named SE0. CODER_TX bit [12] `force_se0` is removed. New `CfgSel 5 = LINE_FORCE` (imm [0] en, [1] p, [2] n, [3] release_oe, [13:4] 0). Cond 14 `SE0` is renamed `RX_BOTH_LOW` (same index). Snapshot `se0_pending` and `se0_active` become `force_pending` and `force_active`; snapshot `force_se0` becomes `force_imm`. Reason: no protocol-named hardware; the same force serves USB EOP, Hi-Z bus turnaround, and any other forced line state. "J/K" wording is removed from the normative text.
   - Per-bank CRC registers. `crc_reg_a` and `crc_reg_b` replace the single shared `crc_reg`. Reason: the shared register was masked to the active width on a bank switch, which lost bits. The default `EngineConfig` banks are inert (width 32, all-zero parameters); the presets stay in `crc.py` as library constants.
   - Model decisions confirmed: `IN PINS` wraps the 16-pin ring and `MOV src=PC` reads the current address (see Model decisions).
+- **ISA v1.2 (hardware wrap, P7c).** `EngineConfig` gains `wrap_bottom`, `wrap_top`, `wrap_en` (PIO parity, zero-cycle loops); rule in "Model decisions". pasm accepts `.wrap_target`/`.wrap`. `VERSION` register = 0x00010200. No encoding change.
 - **P7a (chip model core).** `sw/polyglot/chip.py` added. Engine changes: CRC_OK is false for an inert bank (`poly` == 0); the "CRC_OK true at reset" model decision is removed; `restart()`, `inject()` (host EXEC) and `request_tick()` (host step) added; snapshot gains `exec_valid` and `exec_word`. Host TX FIFO bound lives in the chip layer (see FIFOs). Chip snapshot contract added under "Chip model". Pin map is in `docs/host.md`.
 - **P7b (DMEM, rings, TDM, chaining).** `sw/polyglot/dmem.py` added; chip snapshot gains `slot`, `rings`, `rx_dest`, `slot_prio`, `dmem_rd_pend`, `dmem_wr`, `hostq`. Slot rule is `cycle mod (N+1)` (slot N = host; P7c ruling). Host FIFO ops now check room including an in-flight DMEM read. Host op order gains a config step (ring, `rx_dest`) after IMEM writes. See "DMEM, rings and chaining".
 - **P7b fix round 1.** Host read path made RTL-reproducible: no call-time peek; `pop_rx` returns nothing and all host reads go through a global result queue (`host_rq`, `host_rdata`, `host_rvalid`, `host_rd_pend`, `Chip.host_read_result()`). `restart` now flushes the engine's own TX ring (RX ring kept). `set_ring`/`set_rx_dest` ignored with `wr_err` while the engine runs; `set_ring` drops in-flight reads. New sticky `hostq_ovf` for a pop dropped because the global request queue is full. `dmem_hash` (CRC32 over all writes) added; all writes go through `Dmem._store`. Priority rule stated as "toggle on conflict".
@@ -242,6 +243,7 @@ step(pins_in, irq):
 - Side-set is applied on the instruction's first tick (`stalled` false at entry), also if it then stalls, and holds. When `side_count` > 0 every instruction sets side. Pin drive priority, highest first: line TX (while line_tx_en), side-set, OUT/SET PINS. The same order applies to OE: side-set pins have OE forced to 1, except that a line force with `release_oe`=1 forces OE to 0 on the line pins (line outranks side).
 - TMR: on every tick TMR decrements if nonzero, after the instruction has run (so WAIT timeout and JMP TMR_Z see the pre-decrement value), unless that tick executed SETR TMR (SETR wins).
 - IllegalInstruction: reaching a reserved encoding (including op > 16, opcodes 17-31) raises `polyglot.engine.IllegalInstruction`.
+- **Hardware wrap (v1.2).** `EngineConfig` has `wrap_bottom` (8 bits), `wrap_top` (8 bits) and `wrap_en`. When an instruction completes and does not write pc (no taken JMP, no OUT/MOV PC, no JTAB), the next pc is `wrap_bottom` if `wrap_en` and `pc == wrap_top`, else `pc + 1`. A JMP that is not taken completes normally and wraps; a taken JMP wins over the wrap. A stalled instruction does not complete, so nothing wraps. The wrap costs zero cycles: delay and stalls are unchanged, so a wrap loop takes exactly the sum of (1 + delay) over its instructions per iteration. An EXEC-injected instruction never wraps (pc is held). Reset: `wrap_bottom` 0, `wrap_top` 255, `wrap_en` 0. No constraint between bottom and top.
 - `pc` wraps mod 256, including `pc + 1`, address fields (mod 256) and OUT/MOV to PC. imem is padded with zero words (JMP ALWAYS 0).
 
 ### IRQ
@@ -340,7 +342,7 @@ step(ui_in, uio_in):
 One shared DMEM, `DMEM_WORDS` = 512 x 32 (`Chip(dmem_words=...)`). One access per clk, registered read (1 clk latency).
 
 ### TDM
-`slot = cycle mod (N+1)`, `cycle` being the value during the clk served. Slot `e < N` belongs to engine `e`, slot `N` is the host slot. Only the owner accesses DMEM. No arbitration. Each engine gets 1 slot per N+1 clks (20 Mwords/s at N=2, 15 at N=3, f_clk 60 MHz). Slot timing is independent of other engines' activity by construction.
+`slot = cycle mod (N+1)`, `cycle` being the value during the clk served. Slot `e < N` belongs to engine `e`, slot `N` is the host slot. Only the owner accesses DMEM. No arbitration. Each engine gets 1 slot per N+1 clks, i.e. `f_clk/(N+1)` words/s: 20 Mwords/s at N=2 (the baseline), 15 at N=3, f_clk 60 MHz. Slot timing is independent of other engines' activity by construction.
 
 ### Per-clk service order
 After the engines step and the output merge, `Dmem.serve(cycle)` runs, then the queued host ops are applied (so a host op queued in clk k is served in clk k+1 at the earliest):

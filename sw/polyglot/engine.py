@@ -51,6 +51,9 @@ class EngineConfig:
     out_shift_right: bool = True
     resync: int = 0  # initial CFG RESYNC imm (P6b)
     fifo_depth: int = 4  # words in each of rx/tx FIFO: 2 or 4
+    wrap_bottom: int = 0  # ISA v1.2 hardware wrap
+    wrap_top: int = 255
+    wrap_en: bool = False
 
     def __post_init__(self):
         if self.fifo_depth not in FIFO_DEPTHS:
@@ -61,6 +64,9 @@ class EngineConfig:
         for n in ("side_count", "out_count", "set_count"):
             if not 0 <= getattr(self, n) <= NPINS:
                 raise ValueError(f"{n} must be 0..16")
+        for n in ("wrap_bottom", "wrap_top"):
+            if not 0 <= getattr(self, n) <= 255:
+                raise ValueError(f"{n} must be 0..255")
         for n in ("push_thresh", "pull_thresh"):
             if not 1 <= getattr(self, n) <= 32:
                 raise ValueError(f"{n} must be 1..32")

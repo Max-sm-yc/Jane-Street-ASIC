@@ -49,7 +49,13 @@ class EngineOps:
 
     @property
     def _next(self) -> int:
-        return self.pc if self._exec_word is not None else self.pc + 1
+        """pc after an instruction that does not write pc (ISA v1.2 wrap)."""
+        if self._exec_word is not None:
+            return self.pc
+        c = self.cfg
+        if c.wrap_en and self.pc == c.wrap_top:
+            return c.wrap_bottom
+        return self.pc + 1
 
     # -- ops -------------------------------------------------------------
     def _op_jmp(self, i: Instr, pins: int, irq: int):

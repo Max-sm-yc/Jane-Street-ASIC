@@ -34,6 +34,8 @@ class Parsed:
     symbols: dict[str, int] = field(default_factory=dict)
     config: ConfigBuilder = field(default_factory=ConfigBuilder)
     origin: int = 0
+    wrap_target: int | None = None   # address of the instruction after .wrap_target
+    wrap_top: int | None = None      # address of the instruction before .wrap
 
 
 def parse(src: str, origin: int, defines: dict[str, int]) -> Parsed:
@@ -79,7 +81,21 @@ def parse(src: str, origin: int, defines: dict[str, int]) -> Parsed:
             addr = _emit(out, Stmt("instr", n, addr, head, rest, ctx), addr)
         except AsmError as e:
             raise e.with_note(ctx) from None
+    _finish_wrap(out, addr)
     return out
+
+
+def _finish_wrap(out: Parsed, end: int) -> None:
+    """ISA v1.2: .wrap_target/.wrap -> wrap_bottom/wrap_top/wrap_en. A missing
+    .wrap_target means the origin; a missing .wrap means the last instruction."""
+    if out.wrap_target is None and out.wrap_top is None:
+        return
+    bottom = out.origin if out.wrap_target is None else out.wrap_target
+    top = end - 1 if out.wrap_top is None else out.wrap_top
+    if not out.stmts or not (out.origin <= bottom < end) or not (out.origin <= top < end):
+        raise AsmError(".wrap_target/.wrap must enclose at least one instruction", 1)
+    for k, v in (("wrap_bottom", bottom), ("wrap_top", top), ("wrap_en", 1)):
+        out.config.set(k, v, 1)
 
 
 def _unknown_mnemonic(head: Token, rest: Sequence[Token]) -> str:
@@ -139,8 +155,19 @@ def _directive(out: Parsed, word: str, rest: Sequence[Token], head: Token,
     elif word == ".config":
         out.config.apply(rest, lookup, n)
     elif word in (".wrap", ".wrap_target"):
-        raise AsmError(f"{word} is not supported: the Polyglot ISA has no hardware wrap; "
-                       "end the loop with 'jmp label'", n, head.col)
+        if rest:
+            raise AsmError(f"{word} takes no operands", n, rest[0].col)
+        attr = "wrap_target" if word == ".wrap_target" else "wrap_top"
+        if getattr(out, attr) is not None:
+            raise AsmError(f"{word} given twice", n, head.col)
+        if word == ".wrap":
+            if not out.stmts:
+                raise AsmError(".wrap needs an instruction before it", n, head.col)
+            addr -= 1                         # top = the previous instruction
+            setattr(out, attr, addr)
+            addr += 1
+        else:
+            setattr(out, attr, addr)
     else:
         raise AsmError(f"unknown directive {head.text!r}", n, head.col)
     return addr

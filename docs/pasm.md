@@ -38,7 +38,7 @@ Errors are `AsmError(msg, line, col)`; the CLI prints `file: line N, col M: mess
 | `.origin n` | Load address of the first word. Must precede the first instruction. `assemble(origin=)` is the default. Labels are absolute addresses. |
 | `.word expr` | One raw 32-bit word. |
 | `.config { key=value ... }` | Engine configuration (may span lines). See below. |
-| `.wrap_target`, `.wrap` | **Rejected**: the ISA has no hardware wrap. End loops with `jmp`. |
+| `.wrap_target`, `.wrap` | ISA v1.2 hardware wrap. `.wrap_target` marks the next instruction as `wrap_bottom`, `.wrap` marks the previous instruction as `wrap_top`; both set `wrap_en` in `Program.config`. Each at most once. Missing `.wrap_target` = origin, missing `.wrap` = last instruction. After the `.wrap` instruction completes (no taken jump or other pc write) the pc goes to `wrap_bottom` at zero cost. |
 
 ## `.config`
 
@@ -128,7 +128,7 @@ start:
 
 | You write | Result |
 |---|---|
-| `.wrap_target`, `.wrap` | Error: the ISA has no hardware wrap; end loops with `jmp`. |
+| `.wrap_target`, `.wrap` given twice, `.wrap` before any instruction, or no instruction in the wrapped range | Error. |
 | `.side_set n opt` | Error: ISA v1.1 has no side-set enable bit. |
 | `wait 1 pin 16` | Error: pin index is 0-15 (16 pins). |
 | `jtab base, 30, 3` | Error: `lo + width` exceeds 32. |
