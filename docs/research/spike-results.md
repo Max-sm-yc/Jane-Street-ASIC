@@ -74,3 +74,32 @@ Pending (controller monitors the gds run):
 - gl_test, viewer: pending
 - total core area, utilization, macro footprint: pending: needs artifact access
 - LibreLane version actually used: pending: needs job log access
+
+## A3 (CI): Hardcaml fetch-loop stub with 256x32 SRAM macro at 8x4
+
+Design: `hw/src/fetch_stub.ml` (Hardcaml v0.17.0, OCaml 5.2), generated `src/polyglot_core.v`, wrapper `src/tt_um_polyglot.v` (instance `core`). Timing and area proxy only, not the ISA. CLOCK_PERIOD 14 ns. LibreLane v3.1.0rc1 (as run by `ttihp27a`).
+
+### Measured (commit 92172c7, gds run 48433606987)
+- Die area 1,225,260 um2 (1724.16 x 710.64); core area 1,208,170 um2.
+- Macro (256x32) 49,488.5 um2; stdcell area 34,535.3 um2; 1758 stdcells (289 sequential, 416 hold buffers, 527 timing-repair buffers).
+- Instance utilization (macro + stdcell over core) 6.95 %; stdcell-only utilization 2.98 %. The rest of the 1.2 mm2 instance area is fill.
+- Setup ws at 14 ns: slow 125C 5.267 ns, typ 7.876 ns, fast 8.929 ns. Hold ws: fast 0.113, typ 0.315, slow 0.649 ns. No violations.
+- Fetch path (slow corner, post-PNR): `core.imem0/A_CLK -> A_DOUT[31]` (5.52 ns clk-to-Q) -> buf -> buf -> fanout buf -> a22oi -> dlygate (hold fix, 0.70 ns) -> o21ai -> dlygate (hold fix, 0.87 ns) -> `core.imem0/A_ADDR[7]`. Slack 5.716 ns at 14 ns, so about 8.39 ns derived at 16.67 ns (14 + 2.67). Worst fetch-path period is about 14 - 5.716 = 8.28 ns (about 120 MHz), mostly the macro clock-to-Q. 43 paths end at imem0.
+- Worst overall setup path is `core.imem0 -> _1790_` (keep-alive logic flop D), slack 5.267 ns at 14 ns (8.0 ns derived at 16.67 ns), 5.45 ns clk-to-Q.
+- Macro instance path: `core.imem0` (netlist name `\core.imem0`). Used verbatim in MACROS and PDN_MACRO_CONNECTIONS.
+
+### IR drop
+- Removing `RUN_IRDROP_REPORT: 0` fails: PSM-0043 shorted shapes on VPWR to `core.imem0` (Metal4, y 77.355-83.475 um, x pitch 22.48 um, e.g. x 7.62, 30.10, 244.33, 412.93 um), then PSM-0069 connectivity failed on VPWR. Run 48435674728.
+- One fix tried: `EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER: false`. Same PSM-0043/PSM-0069 (fewer warnings, still fails). Run 48436583161.
+- Not tried: macro x/y offset to the 44.96 um stripe pitch plus 3.36, or FP_PDN_VOFFSET change. Restored `RUN_IRDROP_REPORT: 0` and the stripes option. Open item.
+
+### CI runs
+- hw (build, expect test, generated Verilog matches): https://github.com/xiuruichen/Jane-Street-ASIC/actions/runs/48433606737 success
+- test (cocotb RTL): https://github.com/xiuruichen/Jane-Street-ASIC/actions/runs/48433606662 success
+- gds, precheck, gl_test, viewer: https://github.com/xiuruichen/Jane-Street-ASIC/actions/runs/48433606987 all success
+- IR drop attempts (gds failed as expected): 48435674728, 48436583161
+
+### Notes
+- Hardcaml `Reg_spec ~reset` is asynchronous (`posedge clk or posedge reset`); `~clear` is the synchronous one.
+- IMEM startup: pc trace after run is `0 0 1 5 1 5 ...` (one startup cycle plus the nop at 0).
+- Hold buffers (dlygate4sd3) add about 1.6 ns to the A_ADDR path; the real minimum period would shrink if the macro A_ADDR hold requirement were met another way.
