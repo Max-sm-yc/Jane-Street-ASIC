@@ -66,9 +66,15 @@ def test_tx_8n1_rates(baud, tmp_path):
     assert abs(ticks - F / baud) < 1 / 256 + 1e-9          # one tick per bit
     got = uart_decode(b.rec.changes["tx"], bit, b.rec.end)
     assert [x for x, ok in got] == data and all(ok for _, ok in got)
-    if have_sigrok():
-        start = next(c for c, v in b.rec.changes["tx"] if v == 1)
-        assert sigrok_uart(tmp_path, b.rec, "tx", baud, "8N1", start=start - 1) == data
+
+
+@needs_sigrok
+@pytest.mark.parametrize("baud", RATES)
+def test_tx_8n1_rates_sigrok(baud, tmp_path):
+    data = rand_bytes(64)
+    b, prog, bit = run_tx(baud, data)
+    start = next(c for c, v in b.rec.changes["tx"] if v == 1)
+    assert sigrok_uart(tmp_path, b.rec, "tx", baud, "8N1", start=start - 1) == data
 
 
 @pytest.mark.parametrize("fmt", ["8E1", "7N2"])
@@ -79,9 +85,17 @@ def test_tx_formats(fmt, baud, tmp_path):
     b, prog, bit = run_tx(baud, data, fmt)
     got = uart_decode(b.rec.changes["tx"], bit, b.rec.end, d, par, stop)
     assert [x for x, ok in got] == data and all(ok for _, ok in got)
-    if have_sigrok():
-        start = next(c for c, v in b.rec.changes["tx"] if v == 1)
-        assert sigrok_uart(tmp_path, b.rec, "tx", baud, fmt, start=start - 1) == data
+
+
+@needs_sigrok
+@pytest.mark.parametrize("fmt", ["8E1", "7N2"])
+@pytest.mark.parametrize("baud", [1_000_000, 115_200])
+def test_tx_formats_sigrok(fmt, baud, tmp_path):
+    d, par, stop = FMTS[fmt]
+    data = rand_bytes(32, bits=d, seed=5)
+    b, prog, bit = run_tx(baud, data, fmt)
+    start = next(c for c, v in b.rec.changes["tx"] if v == 1)
+    assert sigrok_uart(tmp_path, b.rec, "tx", baud, fmt, start=start - 1) == data
 
 
 @pytest.mark.slow
@@ -134,8 +148,16 @@ def test_rx_8n1_rates(baud, tmp_path):
     b, prog, words, bit = run_rx(baud, data)
     assert words == expect_words(data, "8N1")
     assert not b.chip.wr_err
-    if have_sigrok():       # the stimulus itself is a valid UART stream (oracle of the oracle)
-        assert sigrok_uart(tmp_path, b.rec, "rx", baud, "8N1") == data
+
+
+@needs_sigrok
+@pytest.mark.parametrize("baud", RATES)
+def test_rx_stimulus_is_valid_uart_sigrok(baud, tmp_path):
+    """Oracle of the oracle: sigrok decodes the stimulus we feed to the RX firmware."""
+    data = rand_bytes(48, seed=2)
+    b, prog, words, bit = run_rx(baud, data)
+    assert words == expect_words(data, "8N1")
+    assert sigrok_uart(tmp_path, b.rec, "rx", baud, "8N1") == data
 
 
 @pytest.mark.parametrize("mismatch", [0.02, -0.02])

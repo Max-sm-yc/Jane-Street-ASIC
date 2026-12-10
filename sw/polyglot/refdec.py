@@ -102,9 +102,9 @@ def ws2812_pulses(changes: list[tuple[int, int]], f_clk: int, start: int = 0
     return out
 
 
-def ws2812_decode(pulses: list[tuple[float, float]], reset_ns: float = 50_000
+def ws2812_decode(pulses: list[tuple[float, float]], reset_ns: float = 280_000
                   ) -> list[list[int]]:
-    """Split pulses into latched frames (low > ``reset_ns``) of 24-bit pixels.
+    """Split pulses into latched frames (low > ``reset_ns``; the WS2812B datasheet asks for >= 280 us) of 24-bit pixels.
     A pulse is a 1 if it is high for more than 0.6 us (midway between T0H and T1H)."""
     frames: list[list[int]] = [[]]
     bits: list[int] = []

@@ -1,7 +1,8 @@
 ; WS2812 / NeoPixel transmitter, 800 kHz, 24-bit GRB from the TX FIFO.
 ;
 ; Protocol : one wire, bit period 1.25 us: a 0 is high T0H then low, a 1 is
-;            high T1H then low; low > 50 us latches the frame.
+;            high T1H then low; low >= 280 us latches the frame
+;            (WS2812B datasheet; the original WS2812 needed 50 us).
 ; Pins     : DIN = PIN (default P14 = uo_out[4]) via side-set (side_base=PIN).
 ; Config   : div = 7.5 clks per tick (7 + frac 128/256), 10 ticks per bit =
 ;            75 clks = 1.25 us at 60 MHz. Autopull at 24 bits, shift left
@@ -15,7 +16,7 @@
 ;            the line low because the stalled OUT carries side 0.
 ; Wrap     : .wrap_target/.wrap close the loop at zero cost.
 ; Limits   : the latch gap is simply the time the FIFO stays empty; the host
-;            must leave >= 50 us between frames.
+;            must leave >= 280 us between frames.
 .define PIN 14
 .side_set 1
 

@@ -15,7 +15,7 @@ F = 60_000_000
 def run_bridge():
     baud = 115_200
     bridge = build("uart_i2c_bridge.pasm", BAUD=baud, ADDR=0x50)
-    i2c = build("i2c_ctrl.pasm", SCL_HZ=400_000)
+    i2c = build("i2c_ctrl.pasm", SCL_HZ=400_000, TLOW=12, THIGH=8)
     t = I2cTarget(0x50)
     b = Bench(n=2)
     b.ext_ui = 1 << 3
@@ -56,7 +56,7 @@ def test_bridge_sigrok_both_sides(tmp_path):
     assert [int(t, 16) for _, t in u] == [3, 0x10, 0x20, 0x30, 2, 0xA5, 0x00]
 
 
-def test_spi_controller_and_uart_tx_simultaneously(tmp_path):
+def run_spi_and_uart():
     r = random.Random(4)
     spi = build("spi_ctrl.pasm", FRAME=32, CPOL=0, CPHA=1, LSB=0, HALF=2, TICK=1)  # clk/4
     uart = build("uart_tx_line.pasm", BAUD=1_000_000)
@@ -80,7 +80,17 @@ def test_spi_controller_and_uart_tx_simultaneously(tmp_path):
     assert b.drain_rx(0, 8) == peer
     got = uart_decode(b.rec.changes["tx"], 60, b.rec.end)
     assert [x for x, ok in got] == msg and all(ok for _, ok in got)
-    if have_sigrok():
+    return b, tx_words, peer, msg
+
+
+def test_spi_controller_and_uart_tx_simultaneously():
+    run_spi_and_uart()
+
+
+@pytest.mark.skipif(not have_sigrok(), reason="sigrok-cli missing")
+def test_spi_and_uart_concurrent_sigrok(tmp_path):
+    b, tx_words, peer, msg = run_spi_and_uart()
+    if True:
         s = next(c for c, v in b.rec.changes["cs"] if v == 1) + 1
         vcd = tmp_path / "c.vcd"
         write_vcd(vcd, b.rec, ["sck", "mosi", "miso", "cs", "tx"], start=s)

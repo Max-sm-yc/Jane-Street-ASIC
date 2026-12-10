@@ -9,6 +9,15 @@
 ;              2 READ8            -> pushes the byte
 ;              3 WRITE1 (bit 0)   -
 ;              4 READ1            -> pushes the bit (0/1)
+;              5 CRC_RESET        -  (bank A register := init)
+;              6 CRC_STATUS       -> pushes 1 if the CRC of every bit READ since the
+;                                    last CRC_RESET leaves CRC_OK true, else 0
+;            On-chip CRC: every bit sampled by READ8/READ1 is also appended to the
+;            TX line buffer (OUT LINE) so the CRC unit taps it; the TX coder
+;            drives the spare output P14 with those bits (harmless). The host
+;            loads CRC bank A = CRC8_MAXIM (poly 0x31 reflected, residue 0): the
+;            64 bits of a ROM (family, serial, CRC8) leave the register at the
+;            residue exactly when the CRC byte is right.
 ; Pins     : DQ = P0 (uio[0]), open drain via SET PINDIRS (pin value stays 0);
 ;            read back through IN PINS (in_base=0). An external pull-up makes
 ;            the high level.
@@ -16,17 +25,21 @@
 ;            "SETR TMR n" then a JMP TMR_Z loop; the loop is checked every 2
 ;            ticks, so a wait is n+3 .. n+4 us (compensated in the macro).
 ; Timing   : reset low 490 us, presence sample 70 us after release, reset
-;            slot 960 us. Write-1: low 6 us; write-0: low 62 us; slot 70 us.
-;            Read: low 6 us, sample 11 us after the falling edge, slot 70 us.
-; Features : JTAB command dispatch, TMR timing, open drain through PINDIRS.
-; Cost     : 77 instructions (delay_us expands to 3) (of 256). Limit: standard speed only.
+;            slot 960 us. Write-1: low 6 us; write-0: low 60 us then 10 us
+;            recovery; slot 70 us. Read: low 6 us, sample ~12 us after the
+;            falling edge (limit 15), slot 70 us.
+; Features : JTAB command dispatch, TMR timing, open drain through PINDIRS,
+;            CRC unit (bank A) + CRC_OK, TX line port as the CRC tap.
+; Cost     : see docs/protocols.md. Limit: standard speed only.
 .define PIN 0
 
 .config {
     set_base=PIN set_count=1
     in_base=PIN
+    out_base=14 out_count=1         ; TX line port (CRC tap only) drives spare P14
     div=60
     out_shift_right=1 in_shift_right=1
+    crc_a=CRC8_MAXIM
 }
 
 ; wait n us (n >= 4): TMR loaded with n-4, the loop adds ~3-4 ticks
@@ -40,6 +53,8 @@
 
     set pins, 0                     ; pin value 0: drive means "pull low"
     set pindirs, 0                  ; released
+    cfg coder_tx mode=nrz idle en   ; line port on (P14); its OUT LINE bits feed the CRC
+    crc enable
 .wrap_target
 cmd:
     pull block
@@ -51,8 +66,20 @@ ctable:
     jmp c_read8
     jmp c_write1
     jmp c_read1
+    jmp c_crc_reset
+    jmp c_crc_status
     jmp cmd
+
+c_crc_reset:
+    crc reset
     jmp cmd
+c_crc_status:
+    set y, 0
+    jmp !crc_ok cs_push
+    set y, 1
+cs_push:
+    mov isr, y
+    push block
     jmp cmd
 
 c_reset:
@@ -81,9 +108,9 @@ wbit:
     delay_us 62
     jmp wnext
 wzero:
-    delay_us 62                     ; write 0: long low
+    delay_us 61                     ; write 0: long low (61 us measured)
     set pindirs, 0
-    delay_us 6
+    delay_us 9                      ; recovery ~10 us (with loop overhead)
 wnext:
     jmp x-- wbit
     jmp cmd
@@ -102,8 +129,10 @@ rbit:
     delay_us 6
     set pindirs, 0                  ; release, the device drives the bit
     delay_us 4
-    in pins, 1                      ; sample ~11 us after the falling edge
-    delay_us 56
+    mov osr, pins                   ; sample ~12 us after the falling edge
+    in osr, 1                       ; bit -> ISR
+    out line, 1                     ; and into the CRC unit (TX tap)
+    delay_us 54
     jmp x-- rbit
     jmp !y r_bit
     in null, 24                     ; 8 bits LSB first: byte -> ISR[7:0]

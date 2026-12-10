@@ -77,10 +77,12 @@ class I2cTarget:
     nack_data_after: NACK data byte number n (0-based) written to us.
     """
 
-    def __init__(self, addr: int, tx_data=(), stretch: int = 0, nack_data_after=None):
+    def __init__(self, addr: int, tx_data=(), stretch: int = 0, nack_data_after=None,
+                 stretch_on: str = "all"):
         self.addr = addr
         self.tx = list(tx_data)
         self.stretch = stretch
+        self.stretch_on = stretch_on     # 'all' bytes or only the 'addr' byte
         self.nack_after = nack_data_after
         self.pull_scl = 0
         self.pull_sda = 0
@@ -147,7 +149,7 @@ class I2cTarget:
                         self.nwr += 1
                     if ack:
                         self.pull_sda = 1
-                        if self.stretch:
+                        if self.stretch and (self.stretch_on == "all" or self.is_addr):
                             self.pull_scl, self.hold = 1, self.stretch
                     else:
                         self.pull_sda = 0
@@ -182,10 +184,14 @@ class I2cBus:
     def __init__(self, target: I2cTarget, scl: int = 0, sda: int = 1):
         self.t, self.p = target, (scl, sda)
         self.scl = self.sda = 1
+        self.errors: list[tuple] = []    # push-pull high on a bus line (OE=1, value=1)
 
     def __call__(self, b, cycle: int) -> None:
         ps, pd = self.p
         low = lambda p: b.driven(p) and not b.pin(p)    # noqa: E731  open-drain low
+        for p in self.p:
+            if b.driven(p) and b.pin(p):                # a push-pull high shorts the pull-up bus
+                self.errors.append((cycle, p))
         self.scl = 0 if low(ps) or self.t.pull_scl else 1
         self.sda = 0 if low(pd) or self.t.pull_sda else 1
         self.t.step(self.scl, self.sda)
@@ -197,10 +203,10 @@ class OneWireSlave:
     """1-Wire device on DQ (default P0): presence pulse after a reset, command
     byte via write slots, then (READ ROM 0x33) 64 ROM bits in read slots."""
 
-    def __init__(self, rom: bytes, pin: int = 0, us: int = 60):
+    def __init__(self, rom: bytes, pin: int = 0, us: int = 60, hold_us: int = 40):
         assert len(rom) == 8
         self.rom_bits = [(rom[i // 8] >> (i % 8)) & 1 for i in range(64)]
-        self.pin, self.us = pin, us
+        self.pin, self.us, self.hold_us = pin, us, hold_us
         self.state = "idle"
         self.m_prev = 0
         self.t_fall = 0
@@ -227,7 +233,7 @@ class OneWireSlave:
                 self.sample_at = cycle + 30 * us
             elif self.state == "tx":
                 if self.rom_bits[self.k] == 0:
-                    self.pull, self.pull_until = 1, cycle + 40 * us
+                    self.pull, self.pull_until = 1, cycle + self.hold_us * us
                 self.k += 1
                 if self.k == 64:
                     self.state = "idle"
@@ -265,7 +271,8 @@ class SpiMasterModel:
     period (clk/8 is h=4). Samples MISO like real hardware: from the outputs
     present before it drives the sampling edge."""
 
-    def __init__(self, cpol, cpha, bits, lsb, words, h, start, gap=120):
+    def __init__(self, cpol, cpha, bits, lsb, words, h, start, gap=120, lead_cs=12, abort=None,
+                 cs_after=None):
         self.cpol, self.cpha, self.bits, self.lsb, self.h = cpol, cpha, bits, lsb, h
         self.ev: dict[int, dict[str, int]] = {}
         self.samples: list[int] = []         # cycles (the step in which the edge is driven)
@@ -276,7 +283,9 @@ class SpiMasterModel:
         for fi, w in enumerate(words):
             order = [(w >> (i if lsb else bits - 1 - i)) & 1 for i in range(bits)]
             self.ev.setdefault(t, {})["cs"] = 0
-            t0 = t + 12
+            t0 = t + lead_cs
+            if abort and fi in abort:
+                order = order[:abort[fi]]          # CS goes high after this many bits
             for k, bit in enumerate(order):
                 lead = t0 + 2 * h * k
                 trail = lead + h
@@ -286,7 +295,11 @@ class SpiMasterModel:
                 self.ev.setdefault(trail, {})["sck"] = cpol
                 self.samples.append(lead if cpha == 0 else trail)
                 self.frame_of.append(fi)
-            t = t0 + 2 * h * bits + h
+            t = t0 + 2 * h * len(order) + h
+            if cs_after is not None and order:     # CS rises this many clks after the last
+                k_ = len(order) - 1                # rising SCK edge (the target's sample edge)
+                lead_ = t0 + 2 * h * k_
+                t = (lead_ if cpol == 0 else lead_ + h) + cs_after
             self.ev.setdefault(t, {})["cs"] = 1
             t += gap
         self.end = t

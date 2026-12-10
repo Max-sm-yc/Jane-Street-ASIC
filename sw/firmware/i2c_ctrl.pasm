@@ -15,23 +15,32 @@
 ;            output-enable is the open-drain switch: SET PINDIRS on SCL
 ;            (set_base=0), MOV/OUT PINDIRS on SDA (out_base=1). SCL is read
 ;            back with WAIT GPIO 0, SDA with IN PINS (in_base=1).
-; Config   : .define SCL_HZ (100000 or 400000), HALF = ticks per half SCL
-;            period (>= 4), TMO = stretch timeout in ticks. div = fclk /
-;            (SCL_HZ * 2 * HALF). MSB first both ways (shift left).
-; Cycles   : a data bit is 2*HALF ticks: low HALF (SDA set 2 ticks after the
-;            SCL fall), high HALF + any stretching.
+; Config   : .define SCL_HZ (nominal bus rate), TLOW / THIGH = ticks of the SCL
+;            low / high phase (each >= 4), TMO = stretch timeout in ticks.
+;            div = fclk / (SCL_HZ * (TLOW + THIGH)), so one SCL period is
+;            TLOW + THIGH ticks. The split is asymmetric on purpose (UM10204
+;            tLOW > tHIGH): 100 kHz uses 11/9 (5.5 / 4.5 us at 60 MHz), 400 kHz
+;            uses 12/8 ticks of 125 ns (tLOW 1.5 us >= 1.3, tHIGH 1.0 us >= 0.6;
+;            the period is exactly 2.5 us). MSB first both ways (shift left).
+; Timing   : START: SDA falls THIGH+2 ticks after SCL rose (tSU;STA) and SCL
+;            falls THIGH+1 ticks later (tHD;STA). STOP: SDA rises THIGH ticks
+;            after SCL rose (tSU;STO); the next START is >= TLOW+THIGH ticks
+;            later (tBUF). SDA changes 2 ticks after SCL fell (tHD;DAT) and is
+;            stable TLOW-2 ticks before SCL rises (tSU;DAT).
+;            Verified from the pin trace against UM10204 in test_fw_i2c.py.
 ; Features : WAIT + TMR timeout (stretch), JTAB command dispatch, side-less
 ;            open-drain via PINDIRS, .wrap on the last handler.
-; Cost     : 77 instructions (of 256).
+; Cost     : see docs/protocols.md.
 .define SCL_HZ 100000
-.define HALF 10
+.define TLOW 11
+.define THIGH 9
 .define TMO 3000
 
 .config {
     set_base=0 set_count=1
     out_base=1 out_count=1
     in_base=1
-    baud=SCL_HZ ticks_per_bit=2*HALF fclk=60000000
+    baud=SCL_HZ ticks_per_bit=TLOW+THIGH fclk=60000000
     out_shift_right=0 in_shift_right=0
 }
     set pins, 0                     ; SCL value 0 (never changes)
@@ -54,12 +63,12 @@ ctable:
     jmp cmd
 
 c_start:                            ; from idle (SCL/SDA high) or after a byte (SCL low)
-    mov pindirs, null [HALF - 2]    ; release SDA
+    mov pindirs, null [TLOW - 2]    ; release SDA
     setr tmr, TMO
     set pindirs, 0                  ; release SCL
     wait 1 gpio 0 timeout err       ; clock stretching
-    nop [HALF - 3]                  ; setup
-    mov pindirs, ~null [HALF - 2]   ; SDA falls while SCL high = START
+    nop [THIGH - 1]                 ; setup (tSU;STA), THIGH+2 ticks
+    mov pindirs, ~null [THIGH]      ; SDA falls while SCL high = START; hold (tHD;STA)
     set pindirs, 1                  ; SCL low
     jmp cmd
 
@@ -69,18 +78,18 @@ c_write:
     set x, 7
 wbit:
     out pindirs, 1                  ; SDA = data bit (SCL is low)
-    setr tmr, TMO [HALF - 4]        ; low time, reload the stretch timer
+    setr tmr, TMO [TLOW - 4]        ; low time, reload the stretch timer
     set pindirs, 0                  ; SCL released
     wait 1 gpio 0 timeout err
-    nop [HALF - 3]                  ; high time
+    nop [THIGH - 3]                 ; high time
     set pindirs, 1                  ; SCL low
     jmp x-- wbit
     mov isr, null
     mov pindirs, null               ; release SDA for the ACK bit
-    setr tmr, TMO [HALF - 4]
+    setr tmr, TMO [TLOW - 4]
     set pindirs, 0
     wait 1 gpio 0 timeout err
-    in pins, 1 [HALF - 3]           ; sample ACK (0 = ACK) while SCL is high
+    in pins, 1 [THIGH - 3]          ; sample ACK (0 = ACK) while SCL is high
     set pindirs, 1
     push block
     jmp cmd
@@ -95,10 +104,10 @@ rd:
     mov pindirs, null               ; SDA released: the target drives it
     set x, 7
 rbit:
-    setr tmr, TMO [HALF - 3]
+    setr tmr, TMO [TLOW - 2]
     set pindirs, 0
     wait 1 gpio 0 timeout err
-    in pins, 1 [HALF - 3]           ; sample SDA, hold high time
+    in pins, 1 [THIGH - 3]          ; sample SDA, hold high time
     set pindirs, 1
     jmp x-- rbit
     jmp !y r_ack
@@ -106,10 +115,10 @@ rbit:
 r_ack:
     mov pindirs, ~null              ; ACK: drive SDA low
 r_clk:
-    setr tmr, TMO [HALF - 3]
+    setr tmr, TMO [TLOW - 3]
     set pindirs, 0
     wait 1 gpio 0 timeout err
-    nop [HALF - 3]
+    nop [THIGH - 3]
     set pindirs, 1
     mov pindirs, null               ; release SDA
     push block                      ; byte in ISR[7:0]
@@ -123,11 +132,11 @@ err:
     jmp cmd
 
 c_stop:
-    mov pindirs, ~null [HALF - 3]   ; SDA low while SCL is low
+    mov pindirs, ~null [TLOW - 3]   ; SDA low while SCL is low
     setr tmr, TMO
     set pindirs, 0
     wait 1 gpio 0 timeout err
-    nop [HALF - 3]
+    nop [THIGH - 3]                 ; tSU;STO
     mov pindirs, null               ; SDA rises while SCL high = STOP
-    nop [HALF - 2]                  ; bus free time (wrap_top: the loop closes here)
+    nop [TLOW - 2]                  ; bus free time (wrap_top: the loop closes here)
 .wrap

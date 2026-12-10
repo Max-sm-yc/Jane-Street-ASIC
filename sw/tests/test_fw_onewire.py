@@ -29,7 +29,7 @@ def run_ow(script, slave, total_us):
     b.load(0, prog, tx_ring=(0, 32), rx_ring=(32, 32))
     b.host.start(1)
     b.host.tx_push(0, script)
-    nresp = sum(1 for w in script if w >> 8 in (RESET, READ8, READ1))
+    nresp = sum(1 for w in script if w >> 8 in (RESET, READ8, READ1, 6))
     b.run(total_us * US + 4000)
     resp = b.drain_rx(0, nresp)
     assert not b.chip.wr_err
@@ -102,3 +102,69 @@ def test_onewire_sigrok(tmp_path):
     exp = [0x33 >> i & 1 for i in range(8)] + [rom[k] >> i & 1 for k in range(3)
                                               for i in range(8)]
     assert bits == exp, (bits, exp)
+
+
+CRC_RESET, CRC_STATUS = 5, 6
+
+
+def rom_crc_script():
+    return ([cmd(RESET), cmd(WRITE8, 0x33), cmd(CRC_RESET)] + [cmd(READ8)] * 8
+            + [cmd(CRC_STATUS)])
+
+
+def test_onchip_crc_good_rom():
+    s = OneWireSlave(make_rom())
+    b, prog, resp = run_ow(rom_crc_script(), s, 960 + 9 * 8 * 70 + 300)
+    assert bytes(resp[1:9]) == make_rom()
+    assert resp[9] == 1                       # CRC_OK from the chip's CRC unit
+    assert prog.config.crc_a == CRC8_MAXIM    # bank A loaded from the config
+
+
+@pytest.mark.parametrize("bad", [0, 3, 7])
+def test_onchip_crc_corrupt_rom(bad):
+    rom = bytearray(make_rom())
+    rom[bad] ^= 0x10                          # flip one bit in a body byte / the crc byte
+    s = OneWireSlave(bytes(rom))
+    b, prog, resp = run_ow(rom_crc_script(), s, 960 + 9 * 8 * 70 + 300)
+    assert bytes(resp[1:9]) == bytes(rom)
+    assert resp[9] == 0
+
+
+def test_crc_reset_restarts_check():
+    """CRC_STATUS covers only the bits read since the last CRC_RESET."""
+    s = OneWireSlave(make_rom())
+    script = [cmd(RESET), cmd(WRITE8, 0x33), cmd(READ1), cmd(CRC_RESET)] + [cmd(READ8)] * 7 \
+        + [cmd(CRC_STATUS)]
+    # reading from bit 1 on does not give a valid ROM frame -> not ok
+    b, prog, resp = run_ow(script, s, 960 + 8 * 8 * 70 + 300)
+    assert resp[-1] == 0
+
+
+def test_slot_timing_from_trace():
+    rom = make_rom()
+    s = OneWireSlave(rom)
+    script = [cmd(RESET), cmd(WRITE8, 0x00)] + [cmd(READ8)] * 2
+    s.commands = []
+    b, prog, resp = run_ow(script, s, 960 + 3 * 8 * 70 + 200)
+    lw = lows(b.rec)
+    reset = lw[0]
+    slots = [x for x in lw if x[0] > reset[1] + 300 * US]
+    writes = slots[:8]                         # write-0 slots
+    for (f, r), nxt in zip(writes[:7], slots[1:8]):
+        assert 60 <= (r - f) / US <= 64        # tLOW0 60..120, near the minimum
+        assert (nxt[0] - r) / US >= 9.5        # recovery ~10 us
+        assert 69 <= (nxt[0] - f) / US <= 75   # slot >= 60 us (about 73)
+    reads = slots[8:8 + 16]
+    for (f, r), nxt in zip(reads, slots[9:]):
+        assert 5 <= (r - f) / US <= 8          # master low: 1..15 us
+        assert 60 <= (nxt[0] - f) / US <= 90   # slot >= 60 us (byte gaps include the push)
+
+
+@pytest.mark.parametrize("hold, expect", [(14, 0), (4, 1)])
+def test_read_sample_window(hold, expect):
+    """The master samples after releasing (>~7 us) and before 15 us: a device
+    holding the line for 14 us reads 0, one that lets go after 4 us reads 1."""
+    rom = bytes([0x00] * 8)                   # every ROM bit is 0
+    s = OneWireSlave(rom, hold_us=hold)
+    b, prog, resp = run_ow([cmd(RESET), cmd(WRITE8, 0x33), cmd(READ1)], s, 960 + 9 * 70 + 200)
+    assert resp[1] == expect

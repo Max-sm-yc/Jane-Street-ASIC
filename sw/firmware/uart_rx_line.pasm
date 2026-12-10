@@ -18,8 +18,20 @@
 ;            any) and the stop bit(s). A word with the right tail = good frame.
 ; Cost     : 29 instructions. Wrap: .wrap_target is the JTAB, .wrap the idle
 ;            entry, so the idle loop (JTAB + IN) costs 2 ticks and no jump.
-; Limits   : tolerates about +-3.5 % baud mismatch (sample at 0.65 bit after
-;            the edge because of the 3-clk input path; see docs/protocols.md).
+; Tolerance: measured, test_fw_uart_rx_tol.py (64 bytes incl. 0x00/0xFF, sender bit
+;            time vs nominal): every 0.5 % step from -5 % to +5 % decodes at 1M
+;            and 115200; the band edges are -5.0 / +5.5 % at 1M and -5.5 / +5.5 %
+;            at 115200 (fails at -5.5 / +6.0 % at 1M). Specified tolerance:
+;            +-4 % (1 % margin to the measured band). Hard resync on every
+;            edge limits the drift to the longest edge-free run (9 bits).
+; Errors   : a stop bit of 0 (framing error) shows as a clear stop bit in the
+;            pushed word; the next frame is decoded normally, even back to
+;            back. A break (line low > 1 frame) is read as consecutive 10-bit
+;            all-zero frames with the stop bit clear, one per 10 bit times, until
+;            the line returns high. The last partial chunk eats the first idle
+;            bits and can look like a valid byte; chunks are aligned to the break
+;            start, so the first real frame after a break needs >= 9 idle bits.
+;            The host should discard words with a clear stop bit.
 .define PIN 11
 .define BAUD 115200
 .define FRAME 10

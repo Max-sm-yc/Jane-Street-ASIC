@@ -11,7 +11,10 @@ from polyglot.trace import F_CLK, have_sigrok, sigrok, write_vcd
 SPEC = {"t0h": (400, 150), "t0l": (850, 150), "t1h": (800, 150), "t1l": (450, 150)}
 
 
-def run(pixels, gap_clks=6000, frames=1):
+LATCH_US = 280           # WS2812B datasheet reset/latch time, low for >= 280 us
+
+
+def run(pixels, gap_clks=18_000, frames=1):
     prog = build("ws2812_tx.pasm")
     b = Bench()
     b.add_net("din", lambda b: b.pin(14))
@@ -45,8 +48,18 @@ def test_ws2812_timing_within_datasheet_tolerance():
 def test_ws2812_two_frames_latch_gap():
     px = pixels(5, seed=2)
     b, prog = run(px, frames=2)
-    frames = ws2812_decode(ws2812_pulses(b.rec.changes["din"], F_CLK))
+    pulses = ws2812_pulses(b.rec.changes["din"], F_CLK)
+    frames = ws2812_decode(pulses)            # default latch threshold = 280 us
     assert frames == [px, px]
+    gap = pulses[len(px) * 24 - 1][1]          # low time after the first frame's last bit
+    assert gap >= LATCH_US * 1000, gap
+
+
+def test_ws2812_gap_below_latch_time_does_not_latch():
+    """With only a 100 us pause the pixels are not split into two frames."""
+    px = pixels(3, seed=4)
+    b, prog = run(px, frames=2, gap_clks=6000)
+    assert ws2812_decode(ws2812_pulses(b.rec.changes["din"], F_CLK)) == [px + px]
 
 
 @pytest.mark.skipif(not have_sigrok(), reason="sigrok-cli missing")
