@@ -36,7 +36,7 @@ Per-engine `EngineConfig` fields used by instructions:
 - `in_shift_right`, `out_shift_right`: shift directions (see IN / OUT).
 - `side_count`: number of side-set pins.
 - `fifo_depth` (2 or 4, default 4): words held by each of `tx_fifo` and `rx_fifo`. It mirrors a build-time hardware parameter; the Dec 12 gate fallback ladder drops it from 4 to 2 to save area. Any other value raises `ValueError`.
-- Two host-loaded CRC banks, `crc_a` and `crc_b`. Each bank has its own parameters (`width`, `poly`, `init`, `refin`, `refout`, `xorout`, `residue`) AND its own CRC register (`crc_reg_a`, `crc_reg_b`). This lets one program switch CRC parameters (for example USB CRC5 for tokens and CRC16 for data) with no protocol-named hardware and no lossy state sharing. CFG CRC_CTL selects the active bank. CRC ops and CRC_OK act on the active bank. CRC_OK is true when the active bank's raw register equals its `residue`. The default `EngineConfig` banks are inert: width 32, poly 0, init 0, xorout 0, residue 0, refin and refout false. The protocol presets (`CRC5_USB`, `CRC16_USB`, `CRC32_ETH`, `CRC15_CAN`, `CRC8_MAXIM`) live in `sw/polyglot/crc.py` as library constants for tests and firmware; they are not defaults.
+- Two host-loaded CRC banks, `crc_a` and `crc_b`. Each bank has its own parameters (`width`, `poly`, `init`, `refin`, `refout`, `xorout`, `residue`) AND its own CRC register (`crc_reg_a`, `crc_reg_b`). This lets one program switch CRC parameters (for example USB CRC5 for tokens and CRC16 for data) with no protocol-named hardware and no lossy state sharing. CFG CRC_CTL selects the active bank. CRC ops and CRC_OK act on the active bank. CRC_OK is true when the active bank's `poly` is nonzero and its raw register equals its `residue`; an inert bank (`poly` == 0) never reports CRC_OK. The default `EngineConfig` banks are inert: width 32, poly 0, init 0, xorout 0, residue 0, refin and refout false. The protocol presets (`CRC5_USB`, `CRC16_USB`, `CRC32_ETH`, `CRC15_CAN`, `CRC8_MAXIM`) live in `sw/polyglot/crc.py` as library constants for tests and firmware; they are not defaults.
 
 ## Reserved encodings
 
@@ -85,7 +85,7 @@ Conditions (`Cond`):
 | 9 | ISRF | `isr_cnt >= push_thresh` |
 | 10 | MATCH | `(W & MATCHM) == MATCHV`, where W is the newest 16 ISR bits: `ISR[31:16]` if `in_shift_right`=1, `ISR[15:0]` if `in_shift_right`=0 (see SETR) |
 | 11 | NOT_MATCH | `(W & MATCHM) != MATCHV` |
-| 12 | CRC_OK | the active bank's raw CRC register == its `residue` |
+| 12 | CRC_OK | the active bank's `poly` != 0 and its raw CRC register == its `residue` |
 | 13 | NOT_CRC_OK | not CRC_OK |
 | 14 | RX_BOTH_LOW | the RX coder saw p=0 and n=0 in diff mode in the current slot (pre-slot state, like the other RX conds) |
 | 15 | STUFF_ERR | RX decoder flagged a bit-stuff violation (sticky; cleared by any CFG CODER_RX write, not by reading it) |
@@ -186,6 +186,7 @@ There are no generic `Src`/`Dst` enums.
   - Generic queued line force replaces the USB-named SE0. CODER_TX bit [12] `force_se0` is removed. New `CfgSel 5 = LINE_FORCE` (imm [0] en, [1] p, [2] n, [3] release_oe, [13:4] 0). Cond 14 `SE0` is renamed `RX_BOTH_LOW` (same index). Snapshot `se0_pending` and `se0_active` become `force_pending` and `force_active`; snapshot `force_se0` becomes `force_imm`. Reason: no protocol-named hardware; the same force serves USB EOP, Hi-Z bus turnaround, and any other forced line state. "J/K" wording is removed from the normative text.
   - Per-bank CRC registers. `crc_reg_a` and `crc_reg_b` replace the single shared `crc_reg`. Reason: the shared register was masked to the active width on a bank switch, which lost bits. The default `EngineConfig` banks are inert (width 32, all-zero parameters); the presets stay in `crc.py` as library constants.
   - Model decisions confirmed: `IN PINS` wraps the 16-pin ring and `MOV src=PC` reads the current address (see Model decisions).
+- **P7a (chip model core).** `sw/polyglot/chip.py` added. Engine changes: CRC_OK is false for an inert bank (`poly` == 0); the "CRC_OK true at reset" model decision is removed; `restart()`, `inject()` (host EXEC) and `request_tick()` (host step) added; snapshot gains `exec_valid` and `exec_word`. Host TX FIFO bound lives in the chip layer (see FIFOs). Chip snapshot contract added under "Chip model". Pin map is in `docs/host.md`.
 - v1: the original brief gave SET `imm(16)`, but dst(3)+imm(16) = 19 bits exceeded the 18-bit operand, so SET used `imm(15)`. Superseded by v1.1 (dst is 2 bits, imm is 16 bits, TMR/MATCH*/DIV moved to SETR).
 - Provisional semantics (STUFF_ERR, CFG layouts) await the line-coder, CRC and divider tasks.
 - Round 4 (P6b fix): Cond 20 NOT_LTX_EMPTY; the queued SE0 (now LINE_FORCE in v1.1) waits behind buffered data (`force_pending`, `force_active`); LTX_EMPTY is literal pre-slot state again (no lookahead); CFG CODER_TX/RX writes keep coder state except where stated in the LINE port rules.
@@ -207,6 +208,7 @@ The golden model is the cycle-accurate spec. The RTL is compared against `Engine
   - outputs and config state: irq_set, irq_clr, matchv, matchm, crc_en, crc_bank, side_on, side_pins, coder_tx_imm, coder_rx_imm (the 11-bit coder part), resync_imm, line_tx_en, force_imm, line_rx_en, running, div_int, div_frac
   - line state: ltx_buf and lrx_buf (tuples, oldest first), tx_sent (a bit was sent since line_tx_en or the last line force), line_out (the (p, n) the TX coder drove), prev_in (in_base sample of the previous tick, for WAIT EDGE), rs_prev (in_base sample of the previous clk, for RESYNC), tx_state = (level, ones, slot, second, stuff_pending), rx_state = (prev, ones, slot, first, hunting, both_low)
   - `force_pending` and `force_active` (queued line force, see LINE port) are also in the snapshot. `force_imm` is the 4-bit LINE_FORCE register (en, p, n, release_oe); it replaces v1's `force_se0` in the co-sim contract keys (listed above).
+  - EXEC state: `exec_valid` (0/1) and `exec_word` (32 bits, 0 when not valid) hold a pending host EXEC word (see "Host EXEC and step").
   - `fifo_depth` is configuration, not state: it is not a snapshot key, but the RTL build must use the same depth as the model `EngineConfig` it is compared with (the `tx_fifo` and `rx_fifo` tuples are at most `fifo_depth` long).
   - Reset values: everything is 0/false/empty/(0,0) except: osr_cnt = 32; div_int, div_frac = EngineConfig values (div_int default 1); crc_reg_a and crc_reg_b = their bank's `init`; coder_tx_imm, coder_rx_imm = the EngineConfig coder configs encoded as CFG words; resync_imm = EngineConfig.resync; tx_state level = TX idle level (diff mode: the idle level, i.e. `1 ^ invert`), rx_state prev = RX idle level, rx_state hunting = 1; running = constructor argument (default true).
 
@@ -245,7 +247,7 @@ step(pins_in, irq):
 - WAIT IRQ with pol=1 clears the flag via `irq_clr` when satisfied.
 
 ### FIFOs, autopush, autopull
-- `tx_fifo` and `rx_fifo` each hold `EngineConfig.fifo_depth` words (2 or 4, default 4; a `collections.deque`; the host fills `tx_fifo`). The model enforces the depth on `rx_fifo` (a full rx FIFO stalls a blocking PUSH, or drops a non-blocking PUSH and sets `overflow`). The host or test code must not overfill `tx_fifo`; the model does not check it. With depth 2 a blocking PUSH stalls after 2 pushes.
+- `tx_fifo` and `rx_fifo` each hold `EngineConfig.fifo_depth` words (2 or 4, default 4; a `collections.deque`; the host fills `tx_fifo`). The model enforces the depth on `rx_fifo` (a full rx FIFO stalls a blocking PUSH, or drops a non-blocking PUSH and sets `overflow`). The engine does not bound `tx_fifo` itself; the host TX bound is enforced in the chip layer (`Chip.push_tx`: a push into a full `tx_fifo` drops the word and sets the sticky `host_ovf[e]`; a host pop from an empty `rx_fifo` returns 0 and sets `host_unf[e]`), because only the host writes `tx_fifo`. With depth 2 a blocking PUSH stalls after 2 pushes.
 - Autopush (EngineConfig `autopush`): after an IN, if the new `isr_cnt >= push_thresh`, a blocking PUSH happens in the same instruction. If the rx FIFO is full the instruction stalls before the IN takes effect (no state change) and the whole IN is retried.
 - Autopull (`autopull`): before an OUT (any dst), if `osr_cnt >= pull_thresh` and the tx FIFO has data, it pulls first (`OSR = pop`, `osr_cnt = 0`) then performs the OUT. If the FIFO is empty the OUT stalls without effect.
 - PUSH/PULL `if_fullempty` not satisfied: no-op, completes, registers untouched.
@@ -277,7 +279,7 @@ step(pins_in, irq):
 
 ### Model decisions (not covered by the ISA text; PIO-like choices)
 - Each CRC bank has its own register (`crc_reg_a`, `crc_reg_b`). CRC ops and CRC_OK act on the active bank. A bank switch does not touch either register, so nothing is lost. CRC RESET loads the active bank's init into that bank's register.
-- With the inert default CRC banks, CRC_OK reads true at reset (raw 0 == residue 0). Firmware must configure a bank (host-loaded parameters) before relying on CRC_OK.
+- With the inert default CRC banks (`poly` == 0), CRC_OK is false at all times, even though raw 0 == residue 0 (P7a ruling, replaces the v1.1 "true at reset" decision). `Crc.ok()` is `poly != 0 and raw == residue`. Firmware must configure a bank (host-loaded parameters) before relying on CRC_OK.
 - IN CRC: the source is the active bank's `value()`, zero-extended; it is a plain IN (no CRC update).
 - IN PINS / MOV src PINS read 32 bits: bit k is pin `(in_base + k) mod 16`, so the 16-pin ring repeats (IN PINS wraps the 16-pin ring; this is a binding decision, not an accident).
 - MOV src PINDIRS reads the effective 16-bit `pins_oe` (absolute, zero-extended). MOV src PC reads the address of the executing MOV (the current address, not `pc + 1`; binding).
@@ -289,3 +291,40 @@ step(pins_in, irq):
 - IN LINE / OUT LINE with autopush/autopull follow the same stall rules as other IN/OUT; OUT LINE checks that the bits fit before autopull.
 - If a decoded RX bit overflows the RX line buffer it still feeds the CRC.
 - In diff mode the TX coder idle level is forced to the idle level (p = 1 on the wire) whatever the idle and invert bits say.
+
+### Host EXEC and step (engine side, P7a)
+- `inject(word)`: the word runs on the engine's next tick (a tick that would execute an instruction, i.e. `delay_left` == 0) in place of `imem[pc]`. A stalling word is retried every tick until it completes. Only a jump changes `pc` (JMP taken, JTAB, OUT/MOV to PC); a non-taken JMP and every non-jump leave `pc` unchanged. The injected word's `delay` is ignored. Side-set applies as usual. When the injected word starts, `stalled` is cleared; an interrupted stalled instruction is re-executed from its first tick afterwards. A second EXEC while one is pending is ignored (the chip sets `wr_err`). Reserved words raise `IllegalInstruction`.
+- A running engine executes the word on its next divider tick. A halted engine ticks on every clk while an EXEC is pending (divider bypassed) until the word completes, then stops.
+- `request_tick()` (host step on a halted engine): exactly one tick on the next clk, the divider bypassed (its accumulator is untouched, RESYNC is not evaluated). A step request for a running engine is ignored. A halted-engine tick runs the full tick: instruction, line slots, TMR decrement.
+- `restart()`: `pc`=0, `delay_left`=0, `stalled`=0, pending EXEC and step request dropped, `tx_fifo` and `rx_fifo` emptied. Registers, line state, CRC, flags and config are untouched.
+
+## Chip model (normative; `sw/polyglot/chip.py`, P7a)
+
+`Chip(cfgs, imems, n_engines=2, f_clk=60 MHz)`; `n_engines` 1..4. Engines are halted after reset. Pin map: `docs/host.md`.
+
+### Per-clk order
+```
+step(ui_in, uio_in):
+  pins = sync2(uio_in) | sync2(ui_in[4:0]) << 8 | driven(P13..P15) << 13   # state before this clk
+  flags = irq_flags
+  for each engine: engine.step(pins, flags)        # same flags snapshot for all
+  irq_flags = (flags | OR(irq_set)) & ~OR(irq_clr) # clear wins over set
+  sync stage2 <- stage1 <- input
+  outputs = merge(engine pins_out/pins_oe)
+  apply queued ctrl masks
+  cycle += 1
+```
+- Input synchronizer: 2 flops on `ui_in` and `uio_in`; an input presented in step k reaches the engines in step k+2. P13-P15 (output-only) read back the merged value driven during the previous clk, unsynchronized.
+- Output merge: per logical pin the lowest-numbered engine with OE=1 drives value and OE; no driver gives value 0 and OE 0. Output writes to the input-only pins P8-P12 are ignored.
+- `IRQ_OUT` = OR of (`irq_flags` & `irq_out_mask`), from the registered flags after the clk.
+- Ctrl masks (`Chip.ctrl(run, halt, step, restart)`) are queued and applied at the end of the next step, so engines start stepping the clk after. Order: restart, run, halt (halt wins), step (only for engines halted after run/halt).
+- Back-door host helpers (`write_imem`, `push_tx`, `pop_rx`, `exec`) act immediately between steps. `write_imem` while the engine runs is ignored and sets the sticky `wr_err`. EXEC with one pending is ignored and sets `wr_err`.
+
+### Chip snapshot (co-sim contract)
+`Chip.snapshot()` returns `{cycle, flags, wr_err, host_ovf, host_unf, running, sync_ui, sync_uio, engines}`:
+- `cycle`: free-running clk counter from reset. `flags`: the 8-bit shared IRQ flags. `wr_err`: sticky bool.
+- `host_ovf`, `host_unf`: tuples of sticky bools, one per engine.
+- `running`: bitmask, bit e set when engine e runs.
+- `sync_ui`, `sync_uio`: tuples `(stage1, stage2)` of the 2-flop synchronizers (8 bits each; reset (0, 0)).
+- `engines`: list of `Engine.snapshot()` dicts.
+`irq_out_mask` is a host register (P7c adds it to the register map and the snapshot).

@@ -98,6 +98,9 @@ class Engine:
         self.rx_fifo: deque[int] = deque()
         self.delay_left = 0
         self.stalled = False
+        self._exec_word: int | None = None  # host EXEC injection, see inject()
+        self._inj_started = False
+        self._force_tick = False  # halted-engine single step
         self.irq_set = self.irq_clr = 0
         self._out = self._oe = 0
         self._side_on = False
@@ -169,14 +172,41 @@ class Engine:
             coder_tx_imm=self.coder_tx_imm, coder_rx_imm=self.coder_rx_imm,
             resync_imm=self.resync_imm, line_tx_en=self.line_tx_en,
             force_imm=self.force_imm, line_rx_en=self.line_rx_en,
+            exec_valid=int(self._exec_word is not None),
+            exec_word=self._exec_word or 0,
             running=self.running, div_int=self.divider.int_part,
             div_frac=self.divider.frac, **self.line.state(),
         )
 
     # -- clock -----------------------------------------------------------
+    def restart(self) -> None:
+        """Host restart: pc, delay, stall and EXEC cleared, FIFOs emptied."""
+        self.pc = self.delay_left = 0
+        self.stalled = False
+        self._exec_word, self._inj_started, self._force_tick = None, False, False
+        self.tx_fifo.clear()
+        self.rx_fifo.clear()
+
+    def inject(self, word: int) -> bool:
+        """Host EXEC: run ``word`` on the next tick instead of imem[pc]; a
+        stalled word is retried until done. Only a jump changes pc. Returns
+        False (ignored) if an EXEC is already pending."""
+        if self._exec_word is not None:
+            return False
+        self._exec_word = word & M32
+        return True
+
+    def request_tick(self) -> None:
+        """Host step on a halted engine: one tick next clk, divider bypassed."""
+        self._force_tick = True
+
     def step(self, pins_in: int, irq: int) -> None:
         self.irq_set = self.irq_clr = 0
         if not self.running:
+            # halted: only a host step or a pending EXEC ticks (no divider)
+            if self._force_tick or self._exec_word is not None:
+                self._force_tick = False
+                self._tick(pins_in & 0xFFFF, irq & 0xFF)
             return
         pins_in &= 0xFFFF
         ln = self.line
@@ -204,8 +234,11 @@ class Engine:
             self.tmr -= 1
 
     def _exec(self, pins: int, irq: int) -> None:
+        inj = self._exec_word is not None
+        if inj and not self._inj_started:
+            self._inj_started, self.stalled = True, False
         try:
-            i = decode(self.imem[self.pc])
+            i = decode(self._exec_word if inj else self.imem[self.pc])
             check_reserved(i)
         except ValueError as e:
             raise IllegalInstruction(f"pc={self.pc}: {e}") from None
@@ -219,8 +252,11 @@ class Engine:
             self.stalled = True
         else:
             self.pc = npc % IMEM_DEPTH
-            self.delay_left = i.delay
             self.stalled = False
+            if inj:  # injected: no delay; pc moved only if it jumped
+                self._exec_word, self._inj_started = None, False
+            else:
+                self.delay_left = i.delay
 
     # -- pin helpers -----------------------------------------------------
     @staticmethod
@@ -247,7 +283,7 @@ class Engine:
 
     @property
     def _next(self) -> int:
-        return self.pc + 1
+        return self.pc if self._exec_word is not None else self.pc + 1
 
     # -- ops -------------------------------------------------------------
     def _op_jmp(self, i: Instr, pins: int, irq: int):

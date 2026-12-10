@@ -68,7 +68,8 @@ class Crc:
         return (v ^ self.cfg.xorout) & self.mask
 
     def ok(self) -> bool:
-        return self.raw == self.cfg.residue
+        # an inert bank (poly == 0) never reports OK
+        return self.cfg.poly != 0 and self.raw == self.cfg.residue
 
 
 def crc_bytes(cfg: CrcConfig, data: bytes) -> int:
