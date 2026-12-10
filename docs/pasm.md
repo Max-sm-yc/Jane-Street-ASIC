@@ -1,0 +1,117 @@
+# pasm: the Polyglot assembler
+
+`pasm` assembles PIO-style source into ISA v1.1 words (`docs/isa.md` is the binding spec; every word is built by `polyglot.isa.encode`, so the assembler can never disagree with the golden model). Code lives in `sw/polyglot/asm/`.
+
+```
+python -m polyglot.asm prog.pasm -o prog.json      # assemble (JSON: words, config, labels, origin)
+python -m polyglot.asm --disasm prog.json          # disassemble to stdout
+python -m polyglot.asm prog.pasm -D PIN=13 -o p.json   # -D overrides .define PIN
+```
+
+```python
+from polyglot.asm import assemble, disassemble, AsmError
+prog = assemble(src, origin=0, defines={"PIN": 13})   # Program(words, config, labels, source_map, origin)
+chip = Chip([prog.config], [prog.words])
+text = disassemble(prog.words, labels=prog.labels)   # re-assembles to the identical words
+```
+
+Errors are `AsmError(msg, line, col)`; the CLI prints `file: line N, col M: message` plus the source line. Every error carries a line number. Errors inside a macro expansion report the invocation line.
+
+## Lexical rules
+
+- Comments: `;` or `//` to end of line.
+- Labels: `name:` (own line or before an instruction). Forward references are fine. Names are case-sensitive; mnemonics and keywords are not.
+- Numbers: `42`, `0x2A`, `0b101010`. Expressions: `+ - * / << >> & | ^ ~ ( )` with C precedence (`/` is integer division). Operands may use numbers, labels and `.define` names.
+- Suffixes, after the operands, in this order: `side N` then `[delay]` (delay 0-31 extra ticks).
+
+```
+    jmp x-- loop side 1 [3]
+```
+
+## Directives
+
+| Directive | Meaning |
+|---|---|
+| `.define NAME expr` | Constant. A value passed through `assemble(defines=...)` or `-D` overrides the `.define` default. |
+| `.macro name a, b` ... `.endm` | Macro. `\a` is replaced by the call argument; `\@` by a number unique to each expansion (`\@loop:` is a local label). Macros may call macros (no recursion). Invoke with `name arg1, arg2`; a label may precede the call. |
+| `.side_set n` | Side-set width, 0-4 bits (sets `side_count`). Without it, `side` is an error (except `side 0`). **`opt` is not supported**: ISA v1.1 has no side-set enable bit, so every instruction drives side; an omitted `side` is 0. |
+| `.origin n` | Load address of the first word. Must precede the first instruction. `assemble(origin=)` is the default. Labels are absolute addresses. |
+| `.word expr` | One raw 32-bit word. |
+| `.config { key=value ... }` | Engine configuration (may span lines). See below. |
+| `.wrap_target`, `.wrap` | **Rejected**: the ISA has no hardware wrap. End loops with `jmp`. |
+
+## `.config`
+
+Keys are the `EngineConfig` field names: `div_int div_frac side_count in_base out_base out_count set_base set_count side_base jmp_pin autopush autopull push_thresh pull_thresh in_shift_right out_shift_right resync fifo_depth`. Booleans accept `true/false/yes/no/on/off/0/1`. Conveniences:
+
+- `div=<float>`: clks per tick, stored as 8.8 fixed point, rounded: `div=520.83` gives `div_int=520 div_frac=212`. The period is `div_int*256 + div_frac`.
+- `baud=<int>` with `fclk=<int>` (default 60 000 000): `div = fclk/baud`, i.e. one tick per baud period. `baud=115200 fclk=60000000` gives 520 + 213/256. Use `div=` when you want several ticks per bit. `div` and `baud` are mutually exclusive.
+- `crc_a=NAME`, `crc_b=NAME`: a preset from `polyglot.crc` (`CRC5_USB CRC16_USB CRC32_ETH CRC15_CAN CRC8_MAXIM INERT_CRC`).
+- Initial coder state: `coder_tx.enc=NRZI`, `coder_tx.stuff_len=6`, `coder_rx.diff=1` (fields `stuff_len enc manch_inv diff invert idle`; `enc` is `NRZ`, `NRZI` or `MANCH`).
+
+An unknown key is an error that lists the valid keys. A key may be set once.
+
+## Instructions
+
+Mnemonics and operand keywords are the lowercase names of the enums in `polyglot.isa`; a new enum value is accepted automatically. `x`/`y` are the scratch registers.
+
+| Mnemonic | Syntax | Example |
+|---|---|---|
+| `jmp` | `jmp [cond] target` | `jmp x-- loop` |
+| `wait` | `wait pol src idx [timeout alt]` | `wait 1 pin 3 timeout fail` |
+| `in` | `in src, count` | `in pins, 8` |
+| `out` | `out dst, count` | `out line, 1` |
+| `push` | `push [iffull] [block\|noblock]` | `push iffull noblock` |
+| `pull` | `pull [ifempty] [block\|noblock]` | `pull block` |
+| `mov` | `mov dst, [~\|!\|::]src` | `mov x, ::osr` |
+| `nop` | `nop` (pseudo-op for `mov y, y`) | `nop [7]` |
+| `irq` | `irq [set\|clear\|wait] idx` | `irq wait 2` |
+| `set` | `set dst, imm16` | `set pindirs, 1` |
+| `setr` | `setr reg, imm16` | `setr tmr, 50000` |
+| `cfg` | `cfg sel, imm` or `cfg sel field=value ...` | `cfg coder_tx mode=nrzi stuff=6 en` |
+| `crc` | `crc op` | `crc emit` |
+| `jtab` | `jtab base, lo, width` | `jtab table, 0, 3` |
+| `add sub and or xor` | `op x\|y, imm16` or `op x, y` / `op y, x` | `add x, 1`, `xor y, x` |
+
+Operand keywords:
+
+- **jmp cond** (`Cond`; omitted means `always`). Spellings: `always`, `!x` (`not_x`), `x--` (`x_dec`), `!y`, `y--`, `x!=y` (`x_ne_y`), `pin`, `!pin`, `osre`, `isrf`, `match`, `!match`, `crc_ok`, `!crc_ok`, `rx_both_low`, `stuff_err`, `tmr_z`, `irq_set`, `ltx_empty`, `lrx_avail`, `!ltx_empty`. `x--` and `y--` decrement whether or not the jump is taken.
+- **wait**: `pol` is 0 or 1. `src`: `pin`, `gpio`, `irq`, `edge`. For `edge`, `idx` is `any`, `rising` or `falling` (or 0-2). With `timeout alt` the wait branches to `alt` when `tmr` reaches 0 (load it with `setr tmr, n`).
+- **in src**: `pins x y null isr osr line crc`. **out dst**: `pins x y null pindirs pc isr line`. Count is 1-32.
+- **mov dst/src**: `pins x y null isr osr pindirs pc`. `~` or `!` inverts, `::` bit-reverses.
+- **set dst**: `pins pindirs x y`. **setr reg**: `tmr matchv matchm div` (16 bits each; `setr div` writes the integer part).
+- **crc op**: `reset enable disable emit`.
+- **cfg sel**: `coder_tx coder_rx crc_ctl resync div_frac line_force`. Named fields (1-bit fields are bare flags): `coder_tx`/`coder_rx`: `mode` (`nrz nrzi manchester manchester_inv`, short `manch manch_inv`), `invert`, `idle`, `stuff` (alias `stuff_len`), `diff`, `en` (alias `line_en`); `crc_ctl`: `bank` (`a`, `b`, 0, 1); `resync`: `max_corr`, `hard_sync_on_first_edge`; `div_frac`: `frac`; `line_force`: `en p n release_oe`. Reserved encodings are errors.
+- **jtab**: width is 1-8.
+
+## Examples, one per op
+
+```
+.side_set 1
+.define N 8
+start:
+    jmp !x start                 ; JMP, conditional (always if no cond)
+    wait 1 edge rising timeout start   ; WAIT
+    in pins, 8                   ; IN
+    out pins, 1 side 1 [3]       ; OUT with side-set and delay
+    push iffull noblock          ; PUSH
+    pull block                   ; PULL
+    mov x, ~y                    ; MOV (invert)
+    nop                          ; pseudo: mov y, y
+    irq set 0                    ; IRQ (also: clear, wait)
+    set x, N-1                   ; SET
+    setr tmr, 1000               ; SETR
+    cfg crc_ctl bank=b           ; CFG (named fields)
+    crc reset                    ; CRC
+    jtab start, 0, 3             ; JTAB: pc = start + ISR[2:0]
+    add x, 1                     ; ADD (sub, and, or, xor the same)
+    xor y, x
+```
+
+## Disassembler
+
+`disassemble(words, labels=None)` prints one instruction per line, emits `.side_set n` if any side value is non-zero, and names jump targets (`labels` if given, else `L<addr>`). A word with no canonical spelling (reserved encoding, non-zero unused bits, WAIT `alt` without a timeout, ALU `imm` with `use_reg`) is printed as `.word 0x...`, so the output always re-assembles to the identical words.
+
+## UART example
+
+`sw/firmware/uart_tx.pasm` is an 8N1 transmitter (1 Mbaud at 60 MHz). `sw/tests/test_asm_roundtrip.py` assembles it for two engines on P14 and P13, runs it on `Chip` and decodes the pins.
