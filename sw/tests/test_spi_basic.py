@@ -1,6 +1,7 @@
 """P7c: SPI pins, framing, commands, abort."""
 import pytest
 
+from polyglot.chip import Chip
 from polyglot.regmap import ID, VERSION
 from polyglot.host import SpiHost
 from spi_helpers import DIVS, NS, make
@@ -52,19 +53,19 @@ def test_two_flop_sync_latency_exact():
     c.step(ui_in=0x40)
     c.step(ui_in=0x40)
     c.step(ui_in=0x40)                      # CS_n high: idle
-    assert c.snapshot()["spi"][0] is False
+    assert c.snapshot()["spi"]["active"] is False
     c.step(ui_in=0x00)                      # t: CS_n falls
-    assert c.snapshot()["spi"][0] is False
+    assert c.snapshot()["spi"]["active"] is False
     c.step(ui_in=0x00)                      # t+1
-    assert c.snapshot()["spi"][0] is False
+    assert c.snapshot()["spi"]["active"] is False
     c.step(ui_in=0x00)                      # t+2: acted on
-    assert c.snapshot()["spi"][0] is True
+    assert c.snapshot()["spi"]["active"] is True
     c.step(ui_in=0x80 | 0x20)               # r: SCK rises with MOSI = 1
-    assert c.snapshot()["spi"][1] == 0
+    assert c.snapshot()["spi"]["bitc"] == 0
     c.step(ui_in=0x00)                      # r+1 (SCK low again, MOSI low)
-    assert c.snapshot()["spi"][1] == 0
+    assert c.snapshot()["spi"]["bitc"] == 0
     c.step(ui_in=0x00)                      # r+2: the rising edge is seen
-    assert c.snapshot()["spi"][1] == 1 and c.snapshot()["spi"][2] == 1
+    assert c.snapshot()["spi"]["bitc"] == 1 and c.snapshot()["spi"]["sh"] == 1
 
 
 def test_miso_launch_is_2_clks_after_the_rising_edge():
@@ -119,13 +120,18 @@ def test_write_imem_while_running_sets_wr_err(n):
 
 
 @NS
-def test_read_dmem_out_of_range_sets_wr_err_and_zero(n):
+def test_dmem_address_is_16_bit_and_wraps_to_dmem_words(n):
     c, h = make(n)
-    assert h.read_dmem(600, 1) == [0]
-    assert c.wr_err
-    c2, h2 = make(n)
-    h2.write_dmem(700, [1])
-    assert c2.wr_err
+    w = c.dmem_words
+    h.write_dmem(w - 2, [1, 2, 3, 4])                  # auto-increment wraps 511 -> 0
+    assert [c.dmem.mem[w - 2], c.dmem.mem[w - 1], c.dmem.mem[0], c.dmem.mem[1]] == [1, 2, 3, 4]
+    assert h.read_dmem(w - 2, 4) == [1, 2, 3, 4]
+    h.write_dmem(600, [9])                              # 600 mod 512
+    assert c.dmem.mem[600 % w] == 9 and h.read_dmem(600 % w, 1) == [9]
+    h.write_dmem(0xFFFF, [5, 6])                        # 16-bit address wraps to 0
+    assert c.dmem.mem[0xFFFF % w] == 5 and c.dmem.mem[0] == 6
+    assert h.read_dmem(0xFFFF, 2) == [5, 6]
+    assert not c.wr_err
 
 
 @NS
@@ -255,4 +261,84 @@ def test_abort_rx_pop_ring_mode_keeps_exact_data(n, extra):
     assert c.dmem.rx[0].count == 6 - done and c.dmem.rx[0].head == done
     assert h.rx_pop(0, 6 - done) == [0x100 + w for w in range(done, 6)]
     assert c.dmem.rx[0].count == 0 and not c.host_unf[0]
-    assert c.snapshot()["spi"][-2:] == (0, 0)          # outst/discard settled
+    assert (c.snapshot()["spi"]["outst"], c.snapshot()["spi"]["discard"]) == (0, 0)          # outst/discard settled
+
+
+def test_read_request_with_full_hostq_is_a_noop_without_flags():
+    """An SPI read lookahead that finds hostq full leaves no trace (an aborted read
+    must have no side effects): no hostq_ovf, an invalid 0 result instead."""
+    from polyglot.chip import Chip
+    c = Chip(n_engines=2)
+    c.set_ring(0, "rx", 10, 8)
+    c.step()
+    for i in range(4):
+        c.dmem_write(i, i)
+    c.host_peek(0, 1)
+    c.dmem_read(3)
+    c.step()
+    assert len(c.dmem.hostq) == 4
+    assert not c.hostq_ovf and not c.wr_err and not any(c.host_unf)
+    assert list(c.dmem.rq) == [0, 0] and list(c.dmem.rqok) == [False, False]
+    # a dropped *write* still reports (a committed op that could not be queued)
+    c2 = Chip(n_engines=2)
+    for i in range(5):
+        c2.dmem_write(i, i)
+    c2.step()
+    assert c2.hostq_ovf
+
+
+def test_cs_hold_after_last_sck_rise():
+    """CS_n and SCK have the same sync delay. CS_n rising in the SAME clk as the last
+    SCK rise masks the edge (dropped, no effect); 1 clk later keeps it. Documented
+    minimum hold: 1 clk (SpiHost always gives >= div/2 = 2)."""
+    from polyglot.chip import Chip
+    from polyglot.host import SpiHost
+
+    def frame(hold):
+        c = Chip(n_engines=2)
+        h = SpiHost(c, 4)
+        h.idle(4)
+        h._csn = 0
+        h.idle(4)
+        bits = [int(x) for x in format(0x01, "08b") + format(0x0010, "016b") + format(0xA5, "032b")]
+        for b in bits[:-1]:
+            h._bit(b)
+        h._mosi = bits[-1]
+        h._clk()
+        h._clk()                           # SCK low half
+        h._sck = 1
+        if hold == 0:
+            h._csn = 1                     # CS_n rises in the same clk as the edge
+        h._clk()                           # the rising edge is driven in this clk
+        for _ in range(max(hold - 1, 0)):
+            h._clk()
+        h._csn = 1
+        h._clk()
+        h.idle(8)
+        return c.irq_out_mask
+    assert frame(0) == 0          # same clk: the last word's edge is lost
+    assert frame(1) == 0xA5       # documented minimum
+    assert frame(2) == 0xA5 and frame(3) == 0xA5
+
+
+@NS
+def test_spi_counters_stay_narrow(n):
+    c, h = make(n)
+    seen = []
+    h.on_clk = lambda cyc, uo, uio, oe: seen.append(c.snapshot()["spi"])
+    h.write_reg(0x10, [1, 2, 3])
+    h.read_reg(0, 3)
+    h.rx_pop(0, 2)
+    assert max(s["bitc"] for s in seen) == 7 and max(s["wb"] for s in seen) == 3
+    assert max(s["dbit"] for s in seen) == 31 and max(s["nbyte"] for s in seen) <= 4
+    assert max(len(s["hdr"]) for s in seen) <= 3
+
+
+@pytest.mark.parametrize("skew,ok", [(-1, True), (0, True), (1, True), (-2, False)])
+def test_clk4_miso_sample_margin(skew, ok):
+    """At clk/4 the master may sample 1 clk early or 1 clk late (and 2 late if the
+    period allowed); 2 clks early reads the previous bit."""
+    c = Chip(n_engines=2)
+    h = SpiHost(c, 4, miso_sample_delay=skew)
+    got = h.read_reg(0, 2)
+    assert (got == [ID, VERSION]) is ok

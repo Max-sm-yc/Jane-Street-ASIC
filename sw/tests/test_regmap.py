@@ -305,3 +305,22 @@ def test_every_register_distinct_nonzero_value_on_two_engines(n):
     # the two engines are different (a stuck mux would return engine 0 twice)
     if n > 1:
         assert rows[0] != rows[n - 1]
+
+
+@NS
+def test_ctrl_masks_to_n_on_register_and_spi_paths(n):
+    c, h = make(n)
+    h.write_reg(0x1C, 0x0F000000)           # run = 0xF through the register
+    h.idle(4)
+    assert [e.running for e in c.engines] == [True] * n
+    assert h.read_reg(0x08) & 0xF == (1 << n) - 1
+    h.write_reg(0x1C, 0x00FF0000)           # halt all
+    h.idle(4)
+    assert not any(e.running for e in c.engines)
+    h.ctrl(run=0xFF)                        # SPI path, same masking
+    h.idle(4)
+    assert h.read_reg(0x08) & 0xFF == (1 << n) - 1
+
+
+def test_err_w1c_mask_is_0x0ff0_plus_wr_err_and_hostq():
+    assert rm.ERR_W1C == 0x0FF0 | 3 << 24

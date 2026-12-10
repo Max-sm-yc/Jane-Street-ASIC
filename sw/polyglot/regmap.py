@@ -33,7 +33,7 @@ G_ID, G_VERSION, G_CTRL_STATUS, G_IRQ_FLAGS, G_IRQ_OUT_MASK, G_ERR_FLAGS, G_STAT
 # STATUS / ERR_FLAGS bit layout
 ST_RUNNING, ST_HOST_OVF, ST_HOST_UNF, ST_ENG_OVF = 0, 4, 8, 12   # 4-bit fields
 ST_IRQ_FLAGS, ST_WR_ERR, ST_HOSTQ_OVF, ST_IRQ_OUT = 16, 24, 25, 26
-ERR_W1C = 0xFF00 | 0xF0 | 1 << ST_WR_ERR | 1 << ST_HOSTQ_OVF  # eng_ovf[15:12] is read-only
+ERR_W1C = 0x0FF0 | 1 << ST_WR_ERR | 1 << ST_HOSTQ_OVF  # eng_ovf[15:12] is read-only
 ERR_BITS = 0xFFF0 | 1 << ST_WR_ERR | 1 << ST_HOSTQ_OVF
 
 # engine register offsets (name -> offset); each is 32 bits wide
@@ -175,7 +175,7 @@ class Regmap:
         elif off == G_ERR_FLAGS:
             c.clear_err(val & ERR_W1C)
         elif off == G_CTRL:
-            c.ctrl(val >> 24 & 15, val >> 16 & 15, val >> 8 & 15, val & 15)
+            c.ctrl(val >> 24 & 255, val >> 16 & 255, val >> 8 & 255, val & 255)  # ctrl masks to N
         else:
             c.wr_err = True    # read-only or unmapped
 

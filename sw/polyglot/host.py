@@ -28,10 +28,13 @@ class SpiHost:
     def __init__(self, chip, sck_div: int = 4,
                  drive: Callable[[int], tuple[int, int]] | None = None,
                  on_clk: Callable[[int, int, int, int], None] | None = None,
-                 record: bool = False):
+                 record: bool = False, miso_sample_delay: int = 0):
         if sck_div < 4 or sck_div % 2:
             raise ValueError("sck_div must be an even number >= 4 (max SCK = clk/4)")
+        if not -(sck_div // 2) <= miso_sample_delay < sck_div // 2:
+            raise ValueError("miso_sample_delay must stay inside the SCK period")
         self.chip, self.div = chip, sck_div
+        self.skew = miso_sample_delay   # clks after the rising edge (negative = before)
         self.drive, self.on_clk = drive, on_clk
         self.trace: list[tuple[int, int, int]] | None = [] if record else None
         self.cycle = 0
@@ -55,12 +58,14 @@ class SpiHost:
             self._clk()
 
     def _bit(self, mosi: int) -> int:
-        """One SCK period: low half, rise, high half. Returns MISO as seen at the rise."""
+        """One SCK period: low half, rise, high half. Returns MISO as seen at the rise
+        (``miso_sample_delay`` clks later or earlier if set)."""
         self._mosi = mosi
         sample = 0
         for i in range(self.div):
+            if i == self.div // 2 + self.skew:
+                sample = self._uo >> 7 & 1   # outputs held before this clk
             if i == self.div // 2:
-                sample = self._uo >> 7 & 1   # last outputs before the edge
                 self._sck = 1
             self._clk()
         self._sck = 0

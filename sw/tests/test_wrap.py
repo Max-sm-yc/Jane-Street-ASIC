@@ -82,3 +82,55 @@ def test_pasm_wrap_program_runs_without_jump_overhead():
     p = assemble(".wrap_target\nset x, 1 [1]\nset y, 2\n.wrap")
     e = Engine(p.config, p.words)
     assert pcs(e, 9) == [0, 1, 1] * 3   # 3 clks per loop: (1+1) + 1
+
+
+# -- pc-writing instructions at wrap_top, stalls, restart -------------------------
+from polyglot.isa import MovReg, Op, OutDst, WaitSrc  # noqa: E402
+from dmem_helpers import I  # noqa: E402
+
+WRAP01 = dict(wrap_bottom=0, wrap_top=1, wrap_en=True)
+
+
+def test_jtab_at_wrap_top_wins():
+    e = Engine(EngineConfig(**WRAP01), [set_(SetDst.X, 1), I(Op.JTAB, base=10, lo=0, width=2)])
+    assert pcs(e, 3) == [0, 1, 10]
+
+
+def test_out_pc_and_mov_pc_at_wrap_top_win():
+    e = Engine(EngineConfig(**WRAP01), [set_(SetDst.X, 1), I(Op.OUT, dst=OutDst.PC, count=8)])
+    e.osr, e.osr_cnt = 9, 0
+    e.osr_cnt = 32
+    assert pcs(e, 3) == [0, 1, 9]
+    e = Engine(EngineConfig(**WRAP01), [set_(SetDst.X, 7), I(Op.MOV, dst=MovReg.PC, src=MovReg.X)])
+    assert pcs(e, 3) == [0, 1, 7]
+
+
+def test_stalled_instruction_at_wrap_top_does_not_wrap_until_done():
+    e = Engine(EngineConfig(**WRAP01), [set_(SetDst.X, 1), I(Op.WAIT, pol=1, src=WaitSrc.PIN, idx=0)])
+    tr = []
+    for pin in (0, 0, 0, 0, 1, 0):
+        tr.append(e.pc)
+        e.step(pin, 0)
+    # pc 1 held while the wait stalls (pin 0); it completes on pin = 1 and wraps to 0
+    assert tr == [0, 1, 1, 1, 1, 0]
+
+
+def test_wrap_top_equals_bottom_is_a_one_instruction_loop():
+    e = Engine(EngineConfig(wrap_bottom=2, wrap_top=2, wrap_en=True),
+               [set_(SetDst.X, 1)] * 2 + [set_(SetDst.Y, 3, delay=2)])
+    assert pcs(e, 8) == [0, 1, 2, 2, 2, 2, 2, 2]
+    assert e.y == 3
+    e = Engine(EngineConfig(wrap_bottom=2, wrap_top=2, wrap_en=True),
+               [set_(SetDst.X, 1)] * 2 + [set_(SetDst.Y, 3)])
+    assert pcs(e, 6) == [0, 1, 2, 2, 2, 2]
+
+
+def test_restart_sets_pc_zero_not_wrap_bottom():
+    """PIO-style programs put init code before .wrap_target; restart re-runs it."""
+    cfg = EngineConfig(wrap_bottom=3, wrap_top=4, wrap_en=True)
+    e = Engine(cfg, [set_(SetDst.X, 1)] * 5)
+    for _ in range(9):
+        e.step(0, 0)
+    assert e.pc in (3, 4)
+    e.restart()
+    assert e.pc == 0

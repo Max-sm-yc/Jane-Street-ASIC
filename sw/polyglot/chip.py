@@ -130,8 +130,9 @@ class Chip:
     def ctrl(self, run: int = 0, halt: int = 0, step: int = 0, restart: int = 0) -> None:
         """Masks (bit e = engine e); several calls before a step are OR'd.
         Applied in order restart, run, halt (halt wins over run), step."""
+        full = (1 << self.n) - 1       # masks are cut to N engines (register and SPI paths)
         for k, m in enumerate((run, halt, step, restart)):
-            self._ctrl[k] |= m
+            self._ctrl[k] |= m & full
 
     def _apply_host(self) -> None:
         for engine, addr, word in self._q_imem:
@@ -152,8 +153,10 @@ class Chip:
         for op, engine, word in self._q_fifo:
             e = self.engines[engine] if op not in ("drd", "dwr") else None
             if op in ("drd", "dwr"):      # SPI READ_DMEM / WRITE_DMEM (engine = addr)
-                req = ("drd", engine) if op == "drd" else ("dwr", engine, word & M32)
-                if not self.dmem.enqueue(req):
+                if op == "drd":    # read: a full queue is a no-op returning 0 (no flags)
+                    if not self.dmem.enqueue(("drd", engine)):
+                        self._read_dropped()
+                elif not self.dmem.enqueue(("dwr", engine, word & M32)):
                     self.hostq_ovf = True
             elif op == "commit":          # SPI RX_POP: consume the peeked head word
                 if self.dmem.rx[engine].enabled:
@@ -163,9 +166,9 @@ class Chip:
             elif op == "peek":            # SPI RX_POP: read head (+word) without consuming
                 if self.dmem.rx[engine].enabled:
                     if not self.dmem.enqueue(("peek", engine, word)):
-                        self.hostq_ovf = True
+                        self._read_dropped()
                 elif not self.dmem.rq_room():
-                    self.hostq_ovf = True
+                    pass                  # SPI lookahead with no room: no-op, no flag
                 elif word < len(e.rx_fifo):
                     self.dmem.rq_push(e.rx_fifo[word])
                 else:
@@ -260,6 +263,12 @@ class Chip:
 
     def dmem_write(self, addr: int, word: int) -> None:
         self._q_fifo.append(("dwr", addr, word))
+
+    def _read_dropped(self) -> None:
+        """SPI read request that finds hostq full: no side effect and no flag (an
+        aborted read must leave no trace). It returns an invalid 0 word instead."""
+        if self.dmem.rq_room():
+            self.dmem.rq_push(0, False)
 
     def clear_err(self, mask: int) -> None:
         """W1C of the ERR_FLAGS bits (STATUS bit positions)."""
