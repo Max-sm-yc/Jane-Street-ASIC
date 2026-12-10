@@ -66,7 +66,7 @@
   "//": "PDN: Skip connecting the SRAM by pdngen; it is powered by ExtendPowerStripes instead.",
   "PDN_CFG": "dir::pdn_cfg.tcl",
   "//": "Optional: extra power stripe pairs over the SRAM's bit-cell arrays, for better power delivery to the macro.",
-  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
   "//": "pdngen checks the SRAM's power connections before ExtendPowerStripes makes them, so errors are expected at this stage.",
   "ERROR_ON_PDN_VIOLATIONS": 0,
 
