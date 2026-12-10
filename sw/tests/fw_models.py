@@ -257,3 +257,58 @@ class PulledUpLine:
     def __call__(self, b, cycle: int) -> None:
         self.bus = 0 if (b.driven(self.pin) and not b.pin(self.pin)) else 1
         b.set_in(self.pin, self.bus)
+
+
+class SpiMasterModel:
+    """Python SPI master driving the ``spi_target.pasm`` pins: MOSI=P8, SCK=P9,
+    CS=P10 (chip inputs), MISO=P13 (chip output). ``h`` = clks per half SCK
+    period (clk/8 is h=4). Samples MISO like real hardware: from the outputs
+    present before it drives the sampling edge."""
+
+    def __init__(self, cpol, cpha, bits, lsb, words, h, start, gap=120):
+        self.cpol, self.cpha, self.bits, self.lsb, self.h = cpol, cpha, bits, lsb, h
+        self.ev: dict[int, dict[str, int]] = {}
+        self.samples: list[int] = []         # cycles (the step in which the edge is driven)
+        self.frame_of: list[int] = []
+        self.rx_bits: list[list[int]] = [[] for _ in words]
+        self.state = {"cs": 1, "sck": cpol, "mosi": 0}
+        t = start
+        for fi, w in enumerate(words):
+            order = [(w >> (i if lsb else bits - 1 - i)) & 1 for i in range(bits)]
+            self.ev.setdefault(t, {})["cs"] = 0
+            t0 = t + 12
+            for k, bit in enumerate(order):
+                lead = t0 + 2 * h * k
+                trail = lead + h
+                setm = lead - 3 if cpha == 0 else lead
+                self.ev.setdefault(setm, {})["mosi"] = bit
+                self.ev.setdefault(lead, {})["sck"] = 1 - cpol
+                self.ev.setdefault(trail, {})["sck"] = cpol
+                self.samples.append(lead if cpha == 0 else trail)
+                self.frame_of.append(fi)
+            t = t0 + 2 * h * bits + h
+            self.ev.setdefault(t, {})["cs"] = 1
+            t += gap
+        self.end = t
+        self.words_out = len(words)
+
+    def __call__(self, b, cycle):
+        nxt = cycle + 1
+        for k, v in self.ev.get(nxt, {}).items():
+            self.state[k] = v
+        b.ext_ui = self.state["mosi"] | self.state["sck"] << 1 | self.state["cs"] << 2
+        if nxt in self._smp:
+            self.rx_bits[self._smp[nxt]].append(b.pin(13))
+
+    def prepare(self):
+        self._smp = {c: f for c, f in zip(self.samples, self.frame_of)}
+        return self
+
+    def miso_words(self):
+        out = []
+        for bits in self.rx_bits:
+            v = 0
+            for i, x in enumerate(bits):
+                v |= x << (i if self.lsb else self.bits - 1 - i)
+            out.append(v)
+        return out

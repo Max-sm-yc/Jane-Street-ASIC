@@ -1,0 +1,56 @@
+"""P9: SPI target firmware (modes 0 and 3, master up to clk/8) against a Python
+master model and sigrok's spi decoder."""
+import random
+
+import pytest
+
+from fw_helpers import Bench, build
+from fw_models import SpiMasterModel
+from polyglot.trace import have_sigrok, sigrok, write_vcd
+
+
+def run_target(mode, bits, lsb, h, n_words=6, seed=1):
+    r = random.Random(seed)
+    cpol, cpha = mode >> 1, mode & 1
+    mask = (1 << bits) - 1
+    mosi = [r.randrange(mask + 1) for _ in range(n_words)]
+    mosi[0], mosi[1] = 0, mask
+    reply = [r.randrange(mask + 1) for _ in range(n_words)]
+    prog = build("spi_target.pasm", FRAME=bits, LSB=int(lsb))
+    b = Bench()
+    b.ext_ui = cpol << 1 | 1 << 2                 # idle: SCK = CPOL, CS high
+    b.load(0, prog, tx_ring=(0, 16), rx_ring=(16, 16))
+    b.host.tx_push(0, reply)          # replies queued before the engine starts
+    b.host.start(1)
+    m = SpiMasterModel(cpol, cpha, bits, lsb, mosi, h, b.host.cycle + 400).prepare()
+    b.devices.append(m)
+    b.add_net("sck", lambda b: b.ext_ui >> 1 & 1)
+    b.add_net("mosi", lambda b: b.ext_ui & 1)
+    b.add_net("cs", lambda b: b.ext_ui >> 2 & 1)
+    b.add_net("miso", lambda b: b.pin(13))
+    b.run(m.end - b.host.cycle + 200)
+    got = b.drain_rx(0, n_words)
+    assert not b.chip.wr_err
+    return b, mosi, reply, got, m
+
+
+@pytest.mark.parametrize("lsb", [False, True], ids=["msb", "lsb"])
+@pytest.mark.parametrize("bits", [8, 32])
+@pytest.mark.parametrize("mode", [0, 3])
+@pytest.mark.parametrize("h", [4, 6, 30])
+def test_spi_target(mode, bits, lsb, h):
+    b, mosi, reply, got, m = run_target(mode, bits, lsb, h)
+    assert got == mosi
+    assert m.miso_words() == reply
+
+
+@pytest.mark.skipif(not have_sigrok(), reason="sigrok-cli missing")
+@pytest.mark.parametrize("mode,bits,lsb", [(0, 8, False), (3, 32, True)])
+def test_spi_target_sigrok(tmp_path, mode, bits, lsb):
+    b, mosi, reply, got, m = run_target(mode, bits, lsb, 4, n_words=4, seed=5)
+    vcd = tmp_path / "t.vcd"
+    write_vcd(vcd, b.rec, ["sck", "mosi", "miso", "cs"], start=1)
+    opt = (f"spi:clk=sck:mosi=mosi:miso=miso:cs=cs:cpol={mode >> 1}:cpha={mode & 1}"
+           f":wordsize={bits}:bitorder={'lsb-first' if lsb else 'msb-first'}")
+    assert [int(t, 16) for _, t in sigrok(vcd, opt, "spi=mosi-data")] == mosi[:4]
+    assert [int(t, 16) for _, t in sigrok(vcd, opt, "spi=miso-data")] == reply[:4]
