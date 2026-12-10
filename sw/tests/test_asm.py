@@ -181,7 +181,7 @@ def test_syntax_errors():
     bad(".bogus", 1, "bogus")
     bad(".origin 1\nnop\n.origin 2", 3, "origin")
     e = bad("nop\n  jmp 3 +", 2)
-    assert e.col == 8 or e.col > 0
+    assert e.col == 9   # the dangling '+'
     assert "line 2" in str(e)
 
 

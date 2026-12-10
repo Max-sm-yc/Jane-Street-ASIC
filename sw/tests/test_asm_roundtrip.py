@@ -58,10 +58,10 @@ def test_disasm_text_and_labels():
     src = "start: set x, 3\nloop: jmp x-- loop\n jmp start side 0 [2]\n"
     words = assemble(src).words
     text = disassemble(words)
-    assert "loop" not in text or True
+    assert "L1:" in text and "jmp x-- L1" in text and "jmp L0 [2]" in text
     assert "jmp x--" in text and "set x, 3" in text
     named = disassemble(words, labels={"top": 0, "again": 1})
-    assert "top:" in named and "jmp x--, again" in named or "jmp x-- again" in named
+    assert "top:" in named and "again:" in named and "jmp x-- again" in named
     assert assemble(named).words == words
 
 

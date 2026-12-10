@@ -151,7 +151,7 @@ def disassemble(words: list[int], *, labels: dict[str, int] | None = None) -> st
                 max_side = max(max_side, i.side)
             if i.delay:
                 text += f" [{i.delay}]"
-        except _NotCanonical:
+        except (_NotCanonical, KeyError):
             text = f".word {w:#010x}"
         body.append("    " + text)
     head = [f".side_set {max_side.bit_length()}"] if max_side else []

@@ -15,7 +15,7 @@ from .lexer import AsmError, Token, number
 
 F_CLK_DEFAULT = 60_000_000
 _BOOLS = {"true": 1, "yes": 1, "on": 1, "false": 0, "no": 0, "off": 0}
-_BOOL_FIELDS = {"autopush", "autopull", "in_shift_right", "out_shift_right"}
+_BOOL_FIELDS = {f.name for f in dataclasses.fields(EngineConfig) if f.type in (bool, "bool")}
 _PLAIN_SKIP = {"coder_tx", "coder_rx", "crc_a", "crc_b"}
 _CODER_ENC = {"nrz": Enc.NRZ, "nrzi": Enc.NRZI, "manch": Enc.MANCH, "manchester": Enc.MANCH}
 CRC_PRESETS = {k.lower(): v for k, v in vars(crc_mod).items()
