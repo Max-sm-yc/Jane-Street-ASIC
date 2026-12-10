@@ -76,9 +76,11 @@ class LinePort:
         if self.force_en and not was:
             self.force_pending = self.tx_en
         elif was and not self.force_en:
+            was_active = self.force_active
             self.force_pending = self.force_active = False
-            self.tx.idle()
-            self.sent = False
+            if was_active:  # a pending force is just dropped; coder untouched
+                self.tx.idle()
+                self.sent = False
 
     @property
     def force_imm(self) -> int:
@@ -144,7 +146,7 @@ class LinePort:
         if not self.rx_en:
             return None
         bit = self.rx.step(p, n)
-        self.both_low = self.rx.se0
+        self.both_low = self.rx.both_low
         if self.rx.stuff_err:
             self.flags["stuff_err"] = True
         if self.rx.line_err:
@@ -170,5 +172,5 @@ class LinePort:
             prev_in=self.prev_in, rs_prev=self.rs_prev,
             tx_state=(t.level, t.ones, t.slot, t.second, int(t.stuff_pending)),
             rx_state=(r.prev, r.ones, r.slot, r.first, int(r.hunting),
-                      int(r.se0)),
+                      int(r.both_low)),
         )

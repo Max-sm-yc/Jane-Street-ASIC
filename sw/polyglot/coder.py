@@ -17,7 +17,7 @@ call consumes a data bit:
 * True : pass the next bit (or None to drive/force idle, resetting state).
 * False: the call is mid-Manchester-bit (2nd half) or inserts a stuff bit; the
   ``bit`` argument is ignored and NOT consumed (hold the bit for the next call).
-``step(None, se0=True)`` drives both-low (0, 0) and then resets to idle;
+``step(None, force_both_low=True)`` drives both-low (0, 0) and then resets to idle;
 ``idle()`` forces idle without emitting a slot. Stuffing is decided right
 after the stuff_len-th 1, so a trailing run of stuff_len 1s is followed by a
 stuff slot (need_bit False) like USB hardware.
@@ -31,7 +31,7 @@ NRZI reference is the idle level (so a both-low slot then idle gives no bits; e.
 Diff mode: a non-complementary (1,1) pair returns None and sets sticky
 ``line_err`` (cleared by ``clear_line_err()``); (0,0) is both-low.
 Manchester alignment (which slot is first) is the caller's job: the first
-slot after reset/both-low is treated as the first half. ``se0`` mirrors the latest
+slot after reset/both-low is treated as the first half. ``both_low`` mirrors the latest
 slot ((0,0) in diff mode, else False). ``stuff_err`` is set when stuff_len+1
 consecutive 1s are seen and stays set until ``clear_stuff_err()``.
 
@@ -114,9 +114,9 @@ class TxCoder:
         p = level ^ int(self.cfg.invert)
         return (p, 1 - p if self.cfg.diff else 0)
 
-    def step(self, bit: int | None = None, se0: bool = False) -> tuple[int, int]:
+    def step(self, bit: int | None = None, force_both_low: bool = False) -> tuple[int, int]:
         c = self.cfg
-        if se0:
+        if force_both_low:
             self.idle()
             return (0, 0)
         if self.slot == 1:
@@ -150,7 +150,7 @@ class TxCoder:
 class RxCoder:
     def __init__(self, cfg: CoderConfig):
         self.cfg = cfg
-        self.se0 = False
+        self.both_low = False
         self.stuff_err = False
         self.line_err = False
         self.hunting = False
@@ -170,8 +170,8 @@ class RxCoder:
 
     def step(self, p: int, n: int) -> int | None:
         c = self.cfg
-        self.se0 = c.diff and p == 0 and n == 0
-        if self.se0:
+        self.both_low = c.diff and p == 0 and n == 0
+        if self.both_low:
             self._reset()
             self.hunting = True
             return None

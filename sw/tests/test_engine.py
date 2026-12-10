@@ -157,6 +157,15 @@ def test_baud_1200_at_60mhz_div_50000():
     e = eng([I(Op.CFG, sel=CfgSel.DIV_FRAC, imm=255), I(Op.SETR, dst=SetrDst.DIV, imm=0xFFFF)])
     run(e, 4)  # period 511 while the fraction is set: one tick per 2 clks
     assert e.divider.period == 0xFFFF * 256 + 255
+    # fractional case: 115200 baud at 60 MHz = 520.8333 clks/bit = 520 + 213/256
+    e = eng([I(Op.CFG, sel=CfgSel.DIV_FRAC, imm=213), I(Op.SETR, dst=SetrDst.DIV, imm=520)])
+    run(e, 4)
+    assert e.divider.period == 520 * 256 + 213
+    d = Divider(520, 213)
+    clks = d.period  # exactly 256 ticks per `period` clks
+    ticks = sum(d.step() for _ in range(clks))
+    assert ticks == 256
+    assert abs(clks / ticks - 60e6 / 115200) / (60e6 / 115200) < 1e-4
 
 
 def test_set_and_pins():

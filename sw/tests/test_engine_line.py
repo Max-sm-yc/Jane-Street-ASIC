@@ -129,7 +129,7 @@ def test_line_force_is_queued_behind_data():
     assert not e.flags["line_unf"] and e.snapshot()["force_active"]
 
 
-def test_queued_se0_waits_for_data_and_stuff_then_holds():
+def test_queued_force_waits_for_data_and_stuff_then_holds():
     cfg = CoderConfig(2, Enc.NRZ, diff=True, idle=1)
     c = cfg.to_cfg() | NRZ_EN
     # bits 1,1 -> stuff slot -> SE0 x N; all through instructions
@@ -685,3 +685,90 @@ def test_match_shift_left_tests_low_half():
     assert e.pc == 5
     e = _match_run(wire, False, 0x00FF, 0x00A5)
     assert e.pc == 4
+
+
+# --- force vs side-set / PINDIRS / invert, and cancellation (v1.1 review) -----------
+def test_force_beats_side_set_and_pindirs_release_oe_gives_hiz():
+    for rel in (0, 1):
+        prog = [I(Op.SET, dst=SetDst.PINDIRS, imm=0b11, side=0b11), cfg_tx(DIFF_EN, side=0b11),
+                I(Op.CFG, sel=CfgSel.LINE_FORCE, imm=1 | 1 << 2 | rel << 3, side=0b11),
+                I(Op.SET, dst=SetDst.PINDIRS, imm=0b11, side=0b11)]
+        e = eng(prog, out_base=0, set_base=0, set_count=2, side_base=0, side_count=2)
+        run(e, 5)
+        assert e.snapshot()["force_active"]
+        assert e.pins_out & 3 == 0b10  # force (p=0, n=1) beats side-set 0b11
+        assert e.pins_oe & 3 == (0 if rel else 3)  # release_oe beats side-set and PINDIRS OE
+
+
+def test_force_drives_absolute_levels_invert_not_applied():
+    for diff in (0, 1):
+        c = NRZ_EN | 1 << 4 | diff << 10  # invert=1
+        for p_, n_ in ((1, 0), (0, 1), (0, 0), (1, 1)):
+            e = eng([cfg_tx(c), cfg_force(1, p_, n_)], out_base=0)
+            run(e, 3)
+            assert e.snapshot()["force_active"]
+            assert e.pins_out & 1 == p_
+            if diff:
+                assert e.pins_out >> 1 & 1 == n_
+
+
+def test_tx_en_clear_cancels_pending_and_active_force():
+    # pending: data still queued behind the force
+    e = eng([out_line(4), cfg_tx(DIFF_EN), cfg_force(1), cfg_tx(0)], out_base=0)
+    e.osr, e.osr_cnt = 0xF, 0
+    run(e, 3)
+    assert e.snapshot()["force_pending"]
+    run(e, 1)
+    s = e.snapshot()
+    assert not s["force_pending"] and not s["force_active"] and s["force_imm"] == 1
+    assert e.pins_oe == 0
+    # re-enable with en still 1: the force is queued afresh
+    e.line.set_tx(DIFF_EN)
+    assert e.snapshot()["force_pending"]
+    # active
+    e = eng([cfg_tx(DIFF_EN), cfg_force(1), cfg_tx(0)], out_base=0)
+    run(e, 2)
+    assert e.snapshot()["force_active"]
+    run(e, 1)
+    s = e.snapshot()
+    assert not s["force_active"] and not s["force_pending"] and e.pins_oe == 0
+    e.line.set_tx(DIFF_EN)
+    assert e.snapshot()["force_pending"]
+
+
+def test_force_en_clear_while_pending_leaves_coder_untouched():
+    cfg = CoderConfig(6, Enc.NRZI, diff=True, idle=1)
+    c = cfg.to_cfg() | NRZ_EN
+    filler = I(Op.SET, dst=SetDst.X, imm=0)
+    seqs = []
+    for prog in ([out_line(3), cfg_tx(c), cfg_force(1), cfg_force(0), filler, filler],
+                 [out_line(3), cfg_tx(c), filler, filler, filler, filler]):
+        e = eng(prog, coder_tx=cfg)
+        e.osr, e.osr_cnt = 0b110, 0  # wire bits 0,1,1
+        seq = []
+        for _ in range(6):
+            e.step(0, 0)
+            s = e.snapshot()
+            seq.append((e.pins_out & 3, s["tx_state"], s["ltx_buf"], s["tx_sent"]))
+            assert not s["force_active"]
+        seqs.append(seq)
+    assert seqs[0] == seqs[1]  # cancelling a pending force changes nothing
+
+
+def test_force_en_clear_while_active_idle_resets_and_queued_data_follows():
+    cfg = CoderConfig(6, Enc.NRZI, diff=True, idle=1)
+    c = cfg.to_cfg() | NRZ_EN
+    e = eng([cfg_tx(c), cfg_force(1), out_line(1), cfg_force(0)], coder_tx=cfg)
+    e.osr, e.osr_cnt = 0, 0  # one wire bit 0: toggles from the idle reference to K
+    run(e, 3)
+    assert e.snapshot()["force_active"] and e.pins_out & 3 == 0b00
+    assert e.ltx_cnt == 1  # written during the force: stays queued
+    run(e, 1)  # release tick: idle reset, first queued bit goes out from idle
+    s = e.snapshot()
+    assert not s["force_active"] and e.pins_out & 3 == 0b10
+    assert s["tx_state"][1] == 0 and e.ltx_cnt == 0
+    assert not e.flags["line_unf"]
+    # empty buffer: the release tick is an idle slot and sent is false
+    e = eng([cfg_tx(c), cfg_force(1), cfg_force(0)], coder_tx=cfg)
+    run(e, 3)
+    assert e.pins_out & 3 == 0b01 and not e.snapshot()["tx_sent"]

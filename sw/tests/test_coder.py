@@ -81,19 +81,19 @@ def test_manchester_ieee_polarity():
     assert tx.need_bit
 
 
-def test_diff_complement_except_se0():
+def test_diff_complement_except_both_low():
     cfg = CoderConfig(enc=Enc.NRZI, diff=True)
     for p, n in tx_run(cfg, [0, 1, 1, 0, 1]):
         assert n == 1 - p
     tx = TxCoder(cfg)
     tx.step(0)
-    assert tx.step(None, se0=True) == SE0
+    assert tx.step(None, force_both_low=True) == SE0
 
 
 def test_usb_eop_and_idle():
     tx = TxCoder(USB)
     tx.step(0)  # K
-    assert tx.step(None, se0=True) == SE0
+    assert tx.step(None, force_both_low=True) == SE0
     assert tx.step(None) == J  # idle
     assert tx.need_bit
     tx.step(0)
@@ -101,8 +101,8 @@ def test_usb_eop_and_idle():
     assert tx.step(None) == J
     rx = RxCoder(USB)
     assert rx.step(*K) == 0
-    assert rx.step(*SE0) is None and rx.se0
-    assert rx.step(*J) is None and not rx.se0  # idle-hunt: no spurious bit
+    assert rx.step(*SE0) is None and rx.both_low
+    assert rx.step(*J) is None and not rx.both_low  # idle-hunt: no spurious bit
     assert rx.step(*J) is None
     assert rx.step(*K) == 0  # first non-idle slot, NRZI ref = idle J
     assert rx.step(*K) == 1
@@ -110,7 +110,7 @@ def test_usb_eop_and_idle():
 
 def test_rx_diff_line_err():
     rx = RxCoder(USB)
-    assert rx.step(1, 1) is None and rx.line_err and not rx.se0
+    assert rx.step(1, 1) is None and rx.line_err and not rx.both_low
     assert rx.step(*K) == 0 and rx.line_err
     rx.clear_line_err()
     assert not rx.line_err
@@ -133,10 +133,10 @@ def test_manchester_stuff_slot_follows_second_half():
     assert got == [1, 1, 1, 0, 1]
 
 
-def test_rx_se0_only_in_diff():
+def test_rx_both_low_only_in_diff():
     rx = RxCoder(CoderConfig(enc=Enc.NRZ))
     rx.step(0, 0)
-    assert not rx.se0
+    assert not rx.both_low
 
 
 def test_cfg_imm_roundtrip_and_isa_valid():
@@ -174,4 +174,4 @@ def test_random_round_trip_every_config():
             bits = [int(rng.random() < pr) for _ in range(n)]
             got, rx = rx_run(cfg, tx_run(cfg, bits))
             assert got == bits, (cfg, bits)
-            assert not rx.stuff_err and not rx.se0
+            assert not rx.stuff_err and not rx.both_low
