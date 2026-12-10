@@ -231,3 +231,51 @@ def test_render_is_deterministic_lf():
     a = gen_hw.render_pkg()
     assert a == gen_hw.render_pkg()
     assert "\r" not in a and "endpackage\n" in a
+
+
+# ---- co-sim debug bundle (R2): keys derived from Chip.snapshot(), files parsed from disk -------------------
+DBG_PORTS = ROOT / "rtl" / "sim" / "dbg_ports.svh"
+DBG_SV = ROOT / "rtl" / "sim" / "polyglot_dbg.sv"
+DBG_MAP = ROOT / "test" / "lockstep" / "dbg_map.h"
+DBG_UNIMPL = ROOT / "test" / "lockstep" / "unimplemented_keys.txt"
+
+
+def test_dbg_keys_partition_the_snapshot():
+    impl, unimpl = gen_hw.dbg_implemented(), gen_hw.unimplemented_keys()
+    model = set(gen_hw.model_keys())
+    assert model == (set(impl) - set(gen_hw.DBG_OUT)) | set(unimpl)
+    assert not set(impl) & set(unimpl)
+    assert set(gen_hw.DBG_OUT) <= set(impl)
+
+
+def test_dbg_flatten_is_total_and_stable():
+    a = gen_hw.flatten_snapshot(Chip(n_engines=2).snapshot())
+    assert all(isinstance(v, int) for v in a.values())
+    c = Chip(n_engines=2)
+    for _ in range(5):
+        c.step(0x40, 0x13)
+    assert set(gen_hw.flatten_snapshot(c.snapshot())) == set(a)   # key set never depends on the state
+
+
+def test_dbg_files_on_disk_match_generator():
+    assert DBG_PORTS.read_text() == gen_hw.render_dbg_ports()
+    assert DBG_MAP.read_text() == gen_hw.render_dbg_map()
+    assert DBG_UNIMPL.read_text() == gen_hw.render_unimpl()
+
+
+def test_every_implemented_key_is_a_port_and_driven():
+    ports = DBG_PORTS.read_text()
+    sv = DBG_SV.read_text()
+    for k, w in gen_hw.dbg_implemented().items():
+        assert re.search(rf"output logic (\[{w - 1}:0\] )?{k}\n", ports), k
+        assert re.search(rf"assign {k}\s*=", sv), f"polyglot_dbg.sv never drives {k}"
+    # and no engine block of polyglot_dbg drives a key outside the generated list
+    driven = set(re.findall(r"assign (\w+)\s*=", sv)) - {"clear", "clear_o"}
+    assert driven == set(gen_hw.dbg_implemented())
+
+
+def test_unimplemented_file_is_explicit():
+    lines = DBG_UNIMPL.read_text().splitlines()
+    keys = [x for x in lines if not x.startswith("#")]
+    assert keys == gen_hw.unimplemented_keys()
+    assert lines[0].startswith(f"# {len(keys)} ")

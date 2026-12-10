@@ -17,13 +17,14 @@ jobs:
       - name: Generated files are fresh (isa_pkg.sv, docs/isa.md tables)
         run: |
           cd sw && python -m polyglot.gen_hw && cd ..
-          git diff --exit-code -- rtl/isa_pkg.sv docs/isa.md
+          git diff --exit-code -- rtl/isa_pkg.sv docs/isa.md rtl/sim/dbg_ports.svh test/lockstep/dbg_map.h test/lockstep/unimplemented_keys.txt
       - name: Generator and budget-script tests
         run: cd sw && python -m pytest -q tests/test_gen_hw.py tests/test_area_budget.py
       - name: Verilator lint (-Wall)
         run: |
           verilator --version
-          verilator --lint-only -Wall --top-module polyglot_top rtl/isa_pkg.sv $(ls rtl/*.sv | grep -v isa_pkg)
+          verilator --lint-only -Wall --top-module polyglot_top rtl/isa_pkg.sv $(ls rtl/*.sv | grep -v isa_pkg) rtl/stubs/*.sv
+          verilator --lint-only -Wall --top-module polyglot_dbg -Irtl/sim rtl/isa_pkg.sv $(ls rtl/*.sv | grep -v isa_pkg) rtl/sim/*.sv
       - name: Fetch IHP sg13cmos5l PDK (pinned like the precheck)
         run: |
           ciel enable --pdk-family ihp-sg13 --pdk-root "$PDK_ROOT" "$PDK_HASH"
@@ -34,3 +35,22 @@ jobs:
           scripts/rtl_synth.sh "$RUNNER_TEMP/rtl_stat.json"
       - name: Area budget (engine <=130k at N=2, shared <=60k; empty shells skipped)
         run: python3 scripts/area_budget.py "$RUNNER_TEMP/rtl_stat.json" --n 2
+
+  lockstep:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Verilator (apt, 5.020 on ubuntu-24.04)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends verilator g++ make
+          verilator --version
+      - name: Install python deps
+        run: pip install -e "sw[dev]"
+      - name: Build the Verilator process (make -j2)
+        run: make -C test/lockstep
+      - name: Lockstep co-sim vs the golden model (Hypothesis ci profile)
+        run: HYPOTHESIS_PROFILE=ci python -m pytest -q test/lockstep

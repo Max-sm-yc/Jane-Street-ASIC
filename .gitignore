@@ -34,3 +34,7 @@ hw/_build/
 src/user_config.json
 src/config_merged.json
 test/gate_level_netlist.v
+
+# lockstep co-sim
+test/lockstep/build/
+.hypothesis/
