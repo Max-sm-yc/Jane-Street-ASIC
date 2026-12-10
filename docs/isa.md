@@ -326,7 +326,7 @@ step(ui_in, uio_in):
 - `write_imem` address is taken mod `IMEM_DEPTH` (8-bit RTL address). A write applied while the engine runs is ignored and sets the sticky `wr_err`. A push into a full `tx_fifo` at apply time drops the word and sets `host_ovf`; a pop from an empty `rx_fifo` sets `host_unf`. `pop_rx` returns the RX FIFO head as seen at call time (after earlier queued pops), 0 if empty. EXEC with one pending is ignored and sets `wr_err`.
 
 ### Chip snapshot (co-sim contract)
-`Chip.snapshot()` returns `{cycle, flags, wr_err, host_ovf, host_unf, running, sync_ui, sync_uio, engines}`:
+`Chip.snapshot()` returns `{cycle, flags, wr_err, host_ovf, host_unf, running, sync_ui, sync_uio, engines, slot, rings, rx_dest, slot_prio, dmem_rd_pend, dmem_wr, hostq}` (the last seven are P7b; see "DMEM, rings and chaining"):
 - `cycle`: free-running clk counter from reset. `flags`: the 8-bit shared IRQ flags. `wr_err`: sticky bool.
 - `host_ovf`, `host_unf`: tuples of sticky bools, one per engine.
 - `running`: bitmask, bit e set when engine e runs.
