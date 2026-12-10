@@ -22,7 +22,17 @@ module chip #(
     output logic                       dmem_we,
     output logic [8:0]                 dmem_addr,
     output logic [31:0]                dmem_wdata,
-    input  logic [31:0]                dmem_q
+    input  logic [31:0]                dmem_q,
+    // sim-only back door (tied 0 in polyglot_top): host ctrl masks and one engine config register write,
+    // each applied on the clk edge they are driven in; OR'd with / muxed over the SPI+regmap path (R6)
+    input  logic [N_ENGINES-1:0]       dbg_run,
+    input  logic [N_ENGINES-1:0]       dbg_halt,
+    input  logic [N_ENGINES-1:0]       dbg_step,
+    input  logic [N_ENGINES-1:0]       dbg_restart,
+    input  logic                       dbg_cfg_we,
+    input  logic [1:0]                 dbg_cfg_eng,
+    input  logic [7:0]                 dbg_cfg_addr,
+    input  logic [31:0]                dbg_cfg_wdata
 );
   localparam int N = N_ENGINES;
 
@@ -61,9 +71,12 @@ module chip #(
         .clk(clk), .clear(clear), .pins_in(pin_in_s), .pins_out(eng_out[e*16+:16]),
         .pins_oe(eng_oe[e*16+:16]), .irq_in(irq_flags), .irq_set(e_irq_set[e*8+:8]), .irq_clr(e_irq_clr[e*8+:8]),
         .imem_addr(imem_addr[e*isa_pkg::ISA_IMEM_AW+:isa_pkg::ISA_IMEM_AW]), .imem_q(imem_q[e*32+:32]),
-        .cfg_we(e_cfg_we[e]), .cfg_addr(cfg_addr), .cfg_wdata(cfg_wdata),
-        .cfg_rdata(e_cfg_rdata[e*32+:32]), .cfg_err(e_cfg_err[e]), .host_run(1'b0),
-        .host_halt(1'b0), .host_step(1'b0), .host_restart(1'b0), .host_exec_valid(1'b0),
+        .cfg_we(e_cfg_we[e] | (dbg_cfg_we & (dbg_cfg_eng == 2'(e)))),
+        .cfg_addr(dbg_cfg_we ? dbg_cfg_addr : cfg_addr),
+        .cfg_wdata(dbg_cfg_we ? dbg_cfg_wdata : cfg_wdata),
+        .cfg_rdata(e_cfg_rdata[e*32+:32]), .cfg_err(e_cfg_err[e]), .host_run(dbg_run[e]),
+        .host_halt(dbg_halt[e]), .host_step(dbg_step[e]), .host_restart(dbg_restart[e]),
+        .host_exec_valid(1'b0),
         .host_exec_word('0), .host_tx_push(1'b0), .host_tx_din('0), .host_rx_pop(1'b0),
         .host_rx_dout(e_rx_dout[e*32+:32]), .host_rx_empty(e_rx_empty[e]), .host_tx_full(e_tx_full[e]), .running(e_running[e]),
         .exec_pending(e_exec_pending[e]), .ovf_flag(e_ovf[e]), .dm_req(dm_req_e[e]),

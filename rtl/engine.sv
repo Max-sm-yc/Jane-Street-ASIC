@@ -3,7 +3,10 @@
 // X/Y, TMR/MATCH, two FIFOs, two CRC banks, divider, line coder. `imem_*` is the SRAM macro read port,
 // `cfg_*` the local register bus (the engine owns a local readback mux selected by cfg_addr[7:0]; the chip
 // does the N:1 select), `dm_*` the DMEM TDM request port, `host_*` the host control and FIFO ops.
-// Shell: ports final for the vertical slice, logic arrives in R3/R4.
+// R2 scope (minimal, lockstep-checked): NOP/JMP-ALWAYS only. Every opcode other than `JMP ALWAYS` acts as a
+// NOP (pc+1 with the v1.2 wrap, then its delay), which is exact for the NOP (`MOV Y,Y`) and wrong for every
+// other op until R3/R4 implement them. Implemented: host run/halt/step/restart, divider, delay, fetch, and
+// the DIV and WRAP registers of the local register bus. Everything else is shell, logic arrives in R3/R4.
 module engine #(
     parameter int FIFO_DEPTH = 4
 ) (
@@ -61,14 +64,68 @@ module engine #(
   logic                   txf_empty, txf_full, rxf_empty, rxf_full;
   logic [$clog2(FIFO_DEPTH+1)-1:0] txf_count, rxf_count;
 
+  // ---- R2 logic ---------------------------------------------------------------------------------
+  logic        running_q, step_pend_q, wrap_en_q;
+  logic [15:0] div_int_q;
+  logic [7:0]  div_frac_q, wrap_bottom_q, wrap_top_q;
+  logic [4:0]  delay_left_q;
+  logic        running_n, go, execute, is_jmp;
+  logic [4:0]  i_op, i_cond, i_delay;
+  logic [7:0]  i_target;
+
+  assign i_op     = f_instr[isa_pkg::ISA_OP_LSB+:isa_pkg::ISA_OP_W];
+  assign i_delay  = f_instr[isa_pkg::ISA_DELAY_LSB+:isa_pkg::ISA_DELAY_W];
+  assign i_cond   = f_instr[isa_pkg::F_JMP_COND_LSB+:isa_pkg::F_JMP_COND_W];
+  assign i_target = f_instr[isa_pkg::F_JMP_TARGET_LSB+:8];
+  assign is_jmp   = (i_op == isa_pkg::OP_JMP) && (i_cond == isa_pkg::COND_ALWAYS);
+
+  // host ctrl order (Chip._apply_host): restart, run, halt (wins over run), step (only if halted after that)
+  assign running_n = host_halt ? 1'b0 : host_run ? 1'b1 : running_q;
+  // a tick: the divider's while running, the pending host step while halted (divider bypassed)
+  assign go      = running_q ? tick : step_pend_q;
+  assign execute = go && (delay_left_q == 5'd0);
+
+  always_ff @(posedge clk) begin
+    if (clear) begin
+      running_q     <= 1'b0;
+      step_pend_q   <= 1'b0;
+      delay_left_q  <= '0;
+      div_int_q     <= isa_pkg::REG_E_DIV_RST[15:0];
+      div_frac_q    <= isa_pkg::REG_E_DIV_RST[23:16];
+      wrap_bottom_q <= isa_pkg::REG_E_WRAP_RST[7:0];
+      wrap_top_q    <= isa_pkg::REG_E_WRAP_RST[15:8];
+      wrap_en_q     <= isa_pkg::REG_E_WRAP_RST[16];
+    end else begin
+      running_q <= running_n;
+      if (host_restart) begin
+        delay_left_q <= '0;
+        step_pend_q  <= 1'b0;
+      end else begin
+        if (go) delay_left_q <= (delay_left_q != 5'd0) ? delay_left_q - 5'd1 : i_delay;
+        if (!running_q) step_pend_q <= 1'b0;   // a pending step is consumed only while halted
+      end
+      if (host_step && !running_n) step_pend_q <= 1'b1;
+      if (cfg_we && cfg_addr == isa_pkg::REG_E_DIV_OFF) begin
+        div_int_q  <= cfg_wdata[isa_pkg::REG_E_DIV_DIV_INT_LSB+:16];
+        div_frac_q <= cfg_wdata[isa_pkg::REG_E_DIV_DIV_FRAC_LSB+:8];
+      end
+      if (cfg_we && cfg_addr == isa_pkg::REG_E_WRAP_OFF) begin
+        wrap_bottom_q <= cfg_wdata[isa_pkg::REG_E_WRAP_WRAP_BOTTOM_LSB+:8];
+        wrap_top_q    <= cfg_wdata[isa_pkg::REG_E_WRAP_WRAP_TOP_LSB+:8];
+        wrap_en_q     <= cfg_wdata[isa_pkg::REG_E_WRAP_WRAP_EN_LSB];
+      end
+    end
+  end
+
   fetch u_fetch (
-      .clk(clk), .clear(clear), .run(1'b0), .restart(1'b0), .advance(1'b0), .pc_load(1'b0),
-      .pc_load_val('0), .wrap_en(1'b0), .wrap_bottom('0), .wrap_top('0), .exec_valid(1'b0),
-      .exec_word('0), .imem_q(imem_q), .imem_addr(imem_addr), .pc(f_pc), .instr(f_instr));
+      .clk(clk), .clear(clear), .run(running_q), .restart(host_restart), .advance(execute),
+      .pc_load(is_jmp), .pc_load_val(i_target), .wrap_en(wrap_en_q), .wrap_bottom(wrap_bottom_q),
+      .wrap_top(wrap_top_q), .exec_valid(1'b0), .exec_word('0), .imem_q(imem_q),
+      .imem_addr(imem_addr), .pc(f_pc), .instr(f_instr));
 
   divider u_div (
-      .clk(clk), .clear(clear), .run(1'b0), .div_int('0), .div_frac('0), .resync_edge(1'b0),
-      .tick(tick), .acc(div_acc));
+      .clk(clk), .clear(clear), .run(running_q), .acc_clr(host_restart), .div_int(div_int_q),
+      .div_frac(div_frac_q), .resync_edge(1'b0), .tick(tick), .acc(div_acc));
 
   crc_bank u_crc_a (
       .clk(clk), .clear(clear), .cfg_we(1'b0), .cfg_sel('0), .cfg_wdata('0), .step(1'b0),
@@ -95,15 +152,14 @@ module engine #(
   assign host_rx_dout  = '0;
   assign host_rx_empty = 1'b1;
   assign host_tx_full  = 1'b0;
-  assign running       = 1'b0;
+  assign running       = running_q;
   assign exec_pending  = 1'b0;
   assign ovf_flag      = 1'b0;
   assign dm_req        = 1'b0;
   assign dm_we         = 1'b0;
   assign dm_addr       = '0;
   assign dm_wdata      = '0;
-  wire unused_ok = &{1'b0, pins_in, irq_in, cfg_we, cfg_addr, cfg_wdata, host_run, host_halt,
-                     host_step, host_restart, host_exec_valid, host_exec_word, host_tx_push,
+  wire unused_ok = &{1'b0, pins_in, irq_in, host_exec_valid, host_exec_word, host_tx_push,
                      host_tx_din, host_rx_pop, dm_gnt, dm_rdata, dm_rvalid, f_pc, f_instr, tick,
                      div_acc, crc_a, crc_a_res, crc_a_cfg, crc_b, crc_b_res, crc_b_cfg, crc_a_ok,
                      crc_b_ok, txf_dout, rxf_dout, txf_empty, txf_full, rxf_empty, rxf_full,
