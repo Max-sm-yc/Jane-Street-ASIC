@@ -5,7 +5,7 @@ Usage: python3 hw/area/placement.py [engine_area_um2]
 """
 import math, sys
 
-ENGINE = float(sys.argv[1]) if len(sys.argv) > 1 else 113454.17   # synth.sh base, um2
+ENGINE = float(sys.argv[1]) if len(sys.argv) > 1 else 121008.99   # synth.sh base, um2
 PAD = 1.36          # measured on A3 stub: yosys 25,387 -> final stdcell 34,535 um2 (buffers, hold fix, CTS, taps)
 HOST = 50_000.0      # host IF + crossbar + DMEM arbitration, um2 (brief)
 CORE = (2.88, 3.78, 1721.28, 706.86)   # core bbox um (floorplan log)

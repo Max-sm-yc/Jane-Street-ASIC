@@ -144,7 +144,7 @@ module engine_skeleton (
     input clk, input rst,
     input [31:0] instr,
     input [15:0] pins_in, input jmp_pin, input [7:0] irq_in,
-    input cfg_we, input [2:0] cfg_sel, input [31:0] cfg_data,
+    input cfg_we, input [3:0] cfg_sel, input [31:0] cfg_data,
     input tx_push, input [31:0] tx_din, input rx_pop,
     input ltx_pop_host,
     output [7:0] pc_o,
@@ -205,16 +205,16 @@ module engine_skeleton (
     reg [31:0] a, b;
     always @* begin
         case (src)
-            3'd0: a = X; 3'd1: a = Y; 3'd2: a = ISR; 3'd3: a = OSR;
-            3'd4: a = {16'd0, pins_in}; 3'd5: a = {16'd0, tmr}; default: a = {24'd0, pc};
+            4'd0: a = X; 3'd1: a = Y; 3'd2: a = ISR; 3'd3: a = OSR;
+            4'd4: a = {16'd0, pins_in}; 3'd5: a = {16'd0, tmr}; default: a = {24'd0, pc};
         endcase
         b = instr[6] ? {16'd0, imm} : Y;
     end
     reg [31:0] alu;
     always @* begin
         case (aluop)
-            3'd0: alu = a + b; 3'd1: alu = a - b; 3'd2: alu = a & b;
-            3'd3: alu = a | b; default: alu = a ^ b;
+            4'd0: alu = a + b; 3'd1: alu = a - b; 3'd2: alu = a & b;
+            4'd3: alu = a | b; default: alu = a ^ b;
         endcase
     end
     assign alu_o = alu;
@@ -250,13 +250,12 @@ module engine_skeleton (
     wire crc_step = (op == 5'd14) & ~stall;
     wire crc_bit = a[0];
     wire [31:0] crca, crcb, resa, resb; wire oka, okb;
-    wire we_a = cfg_we & ~crc_bank_sel & (cfg_sel != 3'd7);
-    crc_bank bank_a (.clk(clk), .rst(rst), .cfg_we(cfg_we & cfg_sel[2] & ~crc_bank_sel), .cfg_sel({1'b0,cfg_sel[1:0]}),
+    crc_bank bank_a (.clk(clk), .rst(rst), .cfg_we(cfg_we & cfg_sel[3] & ~crc_bank_sel), .cfg_sel(cfg_sel[2:0]),
         .cfg_data(cfg_data), .step(crc_step & ~crc_bank_sel), .bit_in(crc_bit), .load_init(instr[26] & crc_step),
         .crc(crca), .ok(oka), .result(resa), .width_o(crca_width_o), .poly_o(crca_poly_o),
         .init_o(crca_init_o), .xorout_o(crca_xorout_o), .residue_o(crca_residue_o), .ref_o(crca_ref_o));
 `ifndef ONE_BANK
-    crc_bank bank_b (.clk(clk), .rst(rst), .cfg_we(cfg_we & cfg_sel[2] & crc_bank_sel), .cfg_sel({1'b0,cfg_sel[1:0]}),
+    crc_bank bank_b (.clk(clk), .rst(rst), .cfg_we(cfg_we & cfg_sel[3] & crc_bank_sel), .cfg_sel(cfg_sel[2:0]),
         .cfg_data(cfg_data), .step(crc_step & crc_bank_sel), .bit_in(crc_bit), .load_init(instr[26] & crc_step),
         .crc(crcb), .ok(okb), .result(resb), .width_o(crcb_width_o), .poly_o(crcb_poly_o),
         .init_o(crcb_init_o), .xorout_o(crcb_xorout_o), .residue_o(crcb_residue_o), .ref_o(crcb_ref_o));
@@ -323,12 +322,12 @@ module engine_skeleton (
         end else begin
             if (cfg_we) begin
                 case (cfg_sel)
-                    3'd0: cfg_tx <= cfg_data;
-                    3'd1: cfg_rx <= cfg_data;
-                    3'd2: crc_bank_sel <= cfg_data[0];
-                    3'd3: div_frac <= cfg_data[7:0];
-                    3'd5: lf <= cfg_data[4:0];
-                    3'd6: jtab_base <= cfg_data[15:0];
+                    4'd0: cfg_tx <= cfg_data;
+                    4'd1: cfg_rx <= cfg_data;
+                    4'd2: crc_bank_sel <= cfg_data[0];
+                    4'd3: div_frac <= cfg_data[7:0];
+                    4'd5: lf <= cfg_data[4:0];
+                    4'd6: jtab_base <= cfg_data[15:0];
                     default: ;
                 endcase
             end
