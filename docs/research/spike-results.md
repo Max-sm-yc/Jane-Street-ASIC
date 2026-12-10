@@ -204,3 +204,50 @@ A vertical slice: one engine, the SPI host, lockstep co-sim against `snapshot()`
 
 ### Model follow-up done in A5
 `EngineConfig.fifo_depth` (2 or 4, default 4) replaces the constant `FIFO_DEPTH`, so the ladder step 1 is a config change in the model and a parameter change in Hardcaml.
+
+
+## FP (multi-macro floorplan)
+
+Date 2026-12-10. Toolchain verified before the runs: LibreLane 3.1.0rc1 in `~/ttsetup/venv` (Docker image `ghcr.io/librelane/librelane:3.1.0rc1`), tt-support-tools `213aaa9`, PDK `e73adb40`, `CLOCK_PERIOD` 14. Spike code is on branch `fp-spike` (not merged): `src/fp_top.v` (3 engine skeletons, `imem0..2` = `RM_IHPSG13_1P_256x32_c2_bm_bist`, `dmem` = `RM_IHPSG13_1P_512x32_c2_bm_bist` with a slot = cycle mod 3 TDM port, 16-pin crossbar stub, byte-serial loader), `src/engine_skeleton.v` (A4 skeleton plus a `pc_next_o` output so the fetch loop is `A_DOUT -> next PC -> A_ADDR`), 4 macros in `MACROS` and `PDN_MACRO_CONNECTIONS` at the A4 coordinates: imem0 (3.36, 3.78) FS, imem1 (452.96, 3.78) FS, imem2 (3.36, 585.90) N, dmem (902.56, 514.08) N. RTL cocotb (fetch loop per engine, DMEM write then read back through the TDM port, uio_oe) passes. Observability: every engine output is OR-folded to 8 bits (about 900 bits per engine, an estimated 1-2 % of area), then registered.
+
+### Verdict
+**N = 3 + 512x32 does NOT harden with the A4 skeleton.** Global routing ends with Metal3 overflow and detailed routing aborts before routing starts (DRT-0218). FIFO depth 2 does not fix it. No run completed the flow, so there is no LVS result, no signoff STA, and CI precheck and gl_test cannot run (they need a green gds job). Density alone was not the problem: run 1 and run 2 are at 57-62 % stdcell density in the free area and still do not route.
+
+### Runs (3 hardens; one more attempt was lost to a host disk-full event, see Notes)
+| Run | Design | Synth area (um2) | Flops | GPL util | Post-GRT stdcell (um2) / density in free area | Core util | GRT usage M2 / M3 / M4 / total | Result |
+|---|---|---|---|---|---|---|---|---|
+| 1 | N=3, FIFO 4, 2 CRC banks | 520,121 (39,348 cells, 9,774 buffers) | 3,278 | 59.6 % | 604,290 (45,685 cells) / **61.7 %** | 68.9 % | 94.5 / **143.9** / 68.9 / 107.3 % | GRT finished with congestion (15.5 min); DRT-0218 "Guide is not connected to design for net _13165_" |
+| 2 | N=3, FIFO 2, registered outputs | 489,379 (9,329 buffers) | 2,892 | 56.3 % | 561,550 (43,187 cells) / **57.3 %** | 65.4 % | 95.1 / **133.3** / 69.2 / 103.3 % | same: GRT congestion (14 min), DRT-0218 on net `_05042_` |
+| 3 | N=2 (engine 2 removed, imem2 kept), FIFO 2 | 301,009 (2,841 buffers) | 1,965 | 34.8 % | 356,842 (25,917 cells) / **36.4 %** | 48.4 % | 79.1 / 90.5 / 47.0 / 74.7 % | GRT finished with overflow (Total congestion 31,235); DRT started: 112,791 violations after pass 0, 124,656 in pass 1. I stopped it at pass 1, 30 % (violations 100,835 and falling). Not completed |
+
+Density denominator: core 1,208,173 um2 minus macros 228,185 = 979,988 um2 (run 3 uses the same macros, imem2 is still there). A4 estimate for N=3 + 512x32: 57.3 % padded density, 65.4 % utilization. Measured run 1: 61.7 % / 68.9 %, run 2: 57.3 % / 65.4 %. So the density estimate was right for the FIFO 2 variant, but the routing capacity was not part of the A4 model.
+
+Findings that change the model:
+- LibreLane's synthesis (timing-driven abc at 14 ns) makes the engines larger than A4's plain `abc -liberty`: run 1 synth is 520k against the A4 raw estimate 413k (+26 %). The FIFO 4 to 2 delta matches A4 (31k for 3 engines, 10.4k each, vs 10.6k).
+- 2 to 3 engines is not linear in synth area: 301k (N=2) to 489k (N=3, same FIFO 2), and buffers 2,841 to 9,329. The extra 188k per engine is well above the A4 110k. Not understood; treat any linear extrapolation with suspicion.
+- Routing, not placement density, is the binding constraint. Metal2-Metal4 only (`RT_MAX_LAYER` Metal4, no Metal1 routing), 4 macros blocking Metal1-4 and 76 added full-height power stripes. Even N=2 at 36 % free-area density has Metal3 at 90 % with overflow. Cause of the N=2 hot spots not diagnosed (no congestion map: the databases were deleted for disk space). Unverified hypotheses: pin-face congestion at the macro edges, long top-level nets between the three IMEM columns, and my OR-fold observability tree.
+
+### Timing (mid-flow STA only, typical corner)
+The flow only recomputes the typical corner after global placement, and signoff STA (all three corners) is after detailed routing, which never ran. The per-corner worst slack the flow reports for slow and fast in these runs is stale (from before placement) and is not meaningful; I do not report it.
+- Run 1 (post-GRT, typ): setup ws -0.716 ns at `uio_out[6]`: `core.valid` fanout tree through the OR-fold to an output port. That is a harness artifact of the unregistered fold, fixed in run 2. Flop-to-flop worst +5.07 ns. Hold ws +0.18 ns.
+- Run 2 (post-GRT, typ): setup ws +4.70 ns, hold +0.245 ns. Top 3 setup paths: `core.valid` (my instruction-valid gate, fanning out to the 32-bit instr AND of each engine through a chain of `fanoutNNNN` buf_1 cells) to engine flops, slacks 4.696, 4.725, 4.750 ns. The `imem*/A_DOUT` paths appear lower in the report; I did not extract their slack or check for a DMEM TDM path. So the critical path in this mid-flow STA is not the fetch loop; it is high-fanout decode, with large slack at 14 ns.
+- Run 3 (post-GRT, typ): setup +2.77 ns, hold +0.24 ns.
+
+### Power connectivity (the key result)
+- GeneratePDN `Unconnected instance` list is identical in all three runs (same PDN, 4 macros): `imem0/VDD!`; `imem1/VDD!, VDDARRAY!, VSS!`; `imem2/VDD!, VDDARRAY!, VSS!`; `dmem/VDD!, VDDARRAY!, VSS!` (10 pins). The previous single-macro local run (A3 stub, same flow) lists only `imem0/VDD!`. As in A3 these are expected at this step, because `Project.ExtendPowerStripes` runs after it. The same step also reports PSM-0069 on VPWR and VGND, as in A3 and the upstream example.
+- `Project.ExtendPowerStripes` (step 22) handles all four instances, including the two N-oriented ones (`imem2` 19 VPWR / 19 VGND stripes, `dmem` 19 / 19), and prints no error.
+- Power-grid violation count (step 31, "you may ignore these if LVS passes"): 12,002 (VPWR 6,151, VGND 5,851), same in all runs, against 13,999 in the single-macro local run. So the 4-macro grid is no worse than A3 by this metric.
+- LVS: **not reached** (no run got past global routing into signoff). The gate criterion "LVS passes" is therefore unverified for 4 macros.
+
+### Precheck and gl_test
+Not obtained locally (no local precheck, and no final netlist). `fp-spike` (commit `251956a`, run 3 design) is pushed; CI run ids are listed by `gh run list --branch fp-spike`. Expect `gds` to fail the same way (the flow is deterministic and CI uses the same LibreLane 3.1.0rc1), which skips precheck and gl_test.
+
+### Decision input
+- N=3 + 512x32 at the A4 skeleton does not fit (routing), at FIFO 4 or FIFO 2.
+- `PL_TARGET_DENSITY_PCT` 65 was not tried: raising the target packs the cells tighter, and GPL routability mode had already raised its effective target to 0.62-0.65. It would make the Metal3 overflow worse. I used the third run on the next ladder step instead.
+- N=2 + 512x32 + FIFO 2 gets through global routing, but its detailed routing was at 100k+ violations when I stopped it; not shown to close.
+- Next experiments worth a run (not done, budget): (1) find the hot spots with the GRT congestion map on a kept database; (2) remove the OR-fold and the `valid` gating to see how much of the congestion is harness; (3) N=2 with FIFO 4 and one CRC bank to find a design that closes DRT and gives LVS, precheck and gl_test for 4 macros.
+
+### Notes
+- A first run-2 attempt was killed when the Windows host disk ran out of space (C: had 1.3 GB free): the WSL ext4 volume went I/O-error, Docker died, and I had to `wsl --shutdown`. The repo was intact. It was re-run from scratch and is the "run 2" above; it is not counted as a result.
+- DRT-0218 happens at the start of detailed routing on a plain logic net (5 cells), so it follows from the unresolved global-routing overflow (`GRT_ALLOW_CONGESTION` 1 lets the flow continue with unrouted guides), not from a pin-access problem.
