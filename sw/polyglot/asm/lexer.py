@@ -14,6 +14,9 @@ class AsmError(Exception):
         self.msg, self.line, self.col = msg, line, col
         super().__init__(msg)
 
+    def with_note(self, note: str) -> "AsmError":
+        return AsmError(f"{self.msg} {note}", self.line, self.col) if note else self
+
     def __str__(self) -> str:
         where = f"line {self.line}" + (f", col {self.col}" if self.col else "")
         return f"{where}: {self.msg}"

@@ -44,8 +44,8 @@ Errors are `AsmError(msg, line, col)`; the CLI prints `file: line N, col M: mess
 
 Keys are the `EngineConfig` field names: `div_int div_frac side_count in_base out_base out_count set_base set_count side_base jmp_pin autopush autopull push_thresh pull_thresh in_shift_right out_shift_right resync fifo_depth`. Booleans accept `true/false/yes/no/on/off/0/1`. Conveniences:
 
-- `div=<float>`: clks per tick, stored as 8.8 fixed point, rounded: `div=520.83` gives `div_int=520 div_frac=212`. The period is `div_int*256 + div_frac`.
-- `baud=<int>` with `fclk=<int>` (default 60 000 000): `div = fclk/baud`, i.e. one tick per baud period. `baud=115200 fclk=60000000` gives 520 + 213/256. Use `div=` when you want several ticks per bit. `div` and `baud` are mutually exclusive.
+- `div=<float>`: clks per tick, stored as 16.8 fixed point (16-bit integer part, 8-bit fraction), rounded: `div=520.83` gives `div_int=520 div_frac=212`. The period is `div_int*256 + div_frac`. A `div` below 1.0 is an error (the divider cannot tick faster than every clk).
+- `baud=<int>` with `fclk=<int>` (default 60 000 000) and `ticks_per_bit=<int>` (default 1): `div = fclk / (baud * ticks_per_bit)`, computed in exact integer arithmetic and rounded half up. `baud=115200 fclk=60000000` gives 520 + 213/256; `baud=1000000 ticks_per_bit=2` gives 30. `div` and `baud` are mutually exclusive, and `ticks_per_bit` needs `baud`.
 - `crc_a=NAME`, `crc_b=NAME`: a preset from `polyglot.crc` (`CRC5_USB CRC16_USB CRC32_ETH CRC15_CAN CRC8_MAXIM INERT_CRC`).
 - Initial coder state: `coder_tx.enc=NRZI`, `coder_tx.stuff_len=6`, `coder_rx.diff=1` (fields `stuff_len enc manch_inv diff invert idle`; `enc` is `NRZ`, `NRZI` or `MANCH`).
 
@@ -76,13 +76,29 @@ Mnemonics and operand keywords are the lowercase names of the enums in `polyglot
 Operand keywords:
 
 - **jmp cond** (`Cond`; omitted means `always`). Spellings: `always`, `!x` (`not_x`), `x--` (`x_dec`), `!y`, `y--`, `x!=y` (`x_ne_y`), `pin`, `!pin`, `osre`, `isrf`, `match`, `!match`, `crc_ok`, `!crc_ok`, `rx_both_low`, `stuff_err`, `tmr_z`, `irq_set`, `ltx_empty`, `lrx_avail`, `!ltx_empty`. `x--` and `y--` decrement whether or not the jump is taken.
-- **wait**: `pol` is 0 or 1. `src`: `pin`, `gpio`, `irq`, `edge`. For `edge`, `idx` is `any`, `rising` or `falling` (or 0-2). With `timeout alt` the wait branches to `alt` when `tmr` reaches 0 (load it with `setr tmr, n`).
+- **wait**: `pol` is 0 or 1. `pin`/`gpio` `idx` is 0-15 (16 pins; 16-31 would silently alias 0-15 so they are rejected); `irq` `idx` is 0-7. `src`: `pin`, `gpio`, `irq`, `edge`. For `edge`, `idx` is `any`, `rising` or `falling` (or 0-2). With `timeout alt` the wait branches to `alt` when `tmr` reaches 0 (load it with `setr tmr, n`).
 - **in src**: `pins x y null isr osr line crc`. **out dst**: `pins x y null pindirs pc isr line`. Count is 1-32.
 - **mov dst/src**: `pins x y null isr osr pindirs pc`. `~` or `!` inverts, `::` bit-reverses.
 - **set dst**: `pins pindirs x y`. **setr reg**: `tmr matchv matchm div` (16 bits each; `setr div` writes the integer part).
 - **crc op**: `reset enable disable emit`.
 - **cfg sel**: `coder_tx coder_rx crc_ctl resync div_frac line_force`. Named fields (1-bit fields are bare flags): `coder_tx`/`coder_rx`: `mode` (`nrz nrzi manchester manchester_inv`, short `manch manch_inv`), `invert`, `idle`, `stuff` (alias `stuff_len`), `diff`, `en` (alias `line_en`); `crc_ctl`: `bank` (`a`, `b`, 0, 1); `resync`: `max_corr`, `hard_sync_on_first_edge`; `div_frac`: `frac`; `line_force`: `en p n release_oe`. Reserved encodings are errors.
-- **jtab**: width is 1-8.
+- **jtab**: width is 1-8, and `lo + width` must be at most 32 (isa.md reads bits past ISR[31] as 0, which is almost never intended, so the assembler rejects it).
+
+## What each op does
+
+One line each; the binding text is in [isa.md](isa.md).
+
+- `jmp`: if `cond` holds, `pc = target`; `x--`/`y--` test then decrement either way ([JMP](isa.md#jmp)).
+- `wait`: stall until the source equals `pol`; with `timeout alt`, branch to `alt` once `tmr` is 0 and the condition is still false ([WAIT](isa.md#wait)).
+- `in` / `out`: shift `count` bits between ISR/OSR and the source/destination; `line` is the line-coder port ([IN / OUT](isa.md#in--out)).
+- `push` / `pull`: move ISR to the RX FIFO / the TX FIFO to OSR. `iffull` / `ifempty` make it a no-op below `push_thresh` / `pull_thresh`; `noblock` never stalls (pull on empty copies X into OSR) ([PUSHPULL](isa.md#pushpull)).
+- `mov`: `dst = op(src)`, with `~` invert or `::` bit-reverse ([MOV](isa.md#mov)).
+- `irq`: set, clear, or set-and-wait on shared flag `idx` 0-7 ([IRQ](isa.md#irq)).
+- `set` / `setr`: load a 16-bit immediate into pins/pindirs/x/y, or into `tmr`/`matchv`/`matchm`/`div` ([SET / SETR](isa.md#set--setr)).
+- `cfg`: runtime mode switch for the coders, CRC bank, resync, divider fraction and line force ([CFG](isa.md#cfg)).
+- `crc`: reset, enable, disable or emit the active CRC bank ([CRC](isa.md#crc)).
+- `jtab`: `pc = base + ISR[lo+width-1:lo]`, a table dispatch on a received symbol ([JTAB](isa.md#jtab)).
+- `add sub and or xor`: `dst = dst OP (imm or the other register)`, 32-bit ([ALU](isa.md#add--sub--and--or--xor)).
 
 ## Examples, one per op
 
@@ -108,10 +124,51 @@ start:
     xor y, x
 ```
 
+## Rejected syntax
+
+| You write | Result |
+|---|---|
+| `.wrap_target`, `.wrap` | Error: the ISA has no hardware wrap; end loops with `jmp`. |
+| `.side_set n opt` | Error: ISA v1.1 has no side-set enable bit. |
+| `wait 1 pin 16` | Error: pin index is 0-15 (16 pins). |
+| `jtab base, 30, 3` | Error: `lo + width` exceeds 32. |
+| `div=0.5`, or a `baud` that makes div below 1.0 | Error: the divider cannot tick faster than every clk. |
+| `side N` without `.side_set` (N non-zero), or N too wide | Error. |
+| `[delay]` before `side`, delay above 31 | Error. |
+| `in x, 0` (count 0), count above 32 | Error: write 32 for a full word. |
+| `add x, x` | Error: the register operand must be the other register. |
+| `pull iffull` or `push ifempty` | Error: use `ifempty` for pull, `iffull` for push. |
+| Reserved encodings (`cfg` bad bits, `irq` clr+wait, cond > 20, ...) | Error from `isa.encode`. |
+| A macro named like a mnemonic or directive | Error. |
+| `loop set x, 1` (label without `:`) | Error: unknown mnemonic, with a hint. |
+| `jmp xx target` where `xx` is not a condition | Error: unknown condition, with the valid list. |
+| Fractional numbers outside `div=` | Error. |
+
 ## Disassembler
 
-`disassemble(words, labels=None)` prints one instruction per line, emits `.side_set n` if any side value is non-zero, and names jump targets (`labels` if given, else `L<addr>`). A word with no canonical spelling (reserved encoding, non-zero unused bits, WAIT `alt` without a timeout, ALU `imm` with `use_reg`) is printed as `.word 0x...`, so the output always re-assembles to the identical words.
+`disassemble(words, labels=None)` prints one instruction per line, emits `.side_set n` if any side value is non-zero, and names jump targets (`labels` if given, else `L<addr>`). A word with no canonical spelling (reserved encoding, non-zero unused bits, WAIT `alt` without a timeout, WAIT pin index above 15, a JTAB window past bit 31, ALU `imm` with `use_reg`) is printed as `.word 0x...`, so the output always re-assembles to the identical words.
 
-## UART example
+## UART example, annotated
 
-`sw/firmware/uart_tx.pasm` is an 8N1 transmitter (1 Mbaud at 60 MHz). `sw/tests/test_asm_roundtrip.py` assembles it for two engines on P14 and P13, runs it on `Chip` and decodes the pins.
+`sw/firmware/uart_tx.pasm`: an 8N1 transmitter, 1 Mbaud at 60 MHz, pin P14 (`uo_out[4]`). `sw/tests/test_asm_roundtrip.py` assembles it for two engines (P14 and P13 via `defines={"PIN": 13}`), runs it on `Chip`, and decodes the pins.
+
+```
+.define PIN 14                  ; default pin; assemble(defines=...) / -D PIN=13 overrides
+.config {
+    out_base=PIN out_count=1    ; OUT PINS drives 1 pin at PIN
+    set_base=PIN set_count=1    ; SET PINS/PINDIRS act on the same pin
+    baud=1000000 fclk=60000000 ticks_per_bit=2   ; div = 60e6/(1e6*2) = 30 clks per tick
+}
+    set pins, 1                 ; idle level first, so enabling the driver cannot glitch low
+    set pindirs, 1              ; enable the output driver
+next:
+    set x, 7                    ; 8 data bits (jmp x-- loops while x != 0, then falls through)
+    pull block                  ; stall until the host pushes a byte; OSR shifts right, LSB first
+    set pins, 0 [1]             ; start bit: 1 tick + 1 delay tick = 2 ticks = 1 bit
+bit:
+    out pins, 1                 ; next data bit onto the pin (tick 1 of the bit)
+    jmp x-- bit                 ; tick 2 of the bit; loops 8 times
+    set pins, 1 [1]             ; stop bit, 2 ticks
+    jmp next                    ; ready for the next byte (line stays high while waiting)
+```
+

@@ -19,6 +19,10 @@ def _define(text: str) -> tuple[str, int]:
         raise argparse.ArgumentTypeError(f"expected NAME=INT, got {text!r}") from None
 
 
+def _bad_word(w):
+    raise ValueError(f"word {w!r} must be a hex string")
+
+
 def _report(path: Path, src: str, e: AsmError) -> None:
     print(f"{path}: {e}", file=sys.stderr)
     lines = src.splitlines()
@@ -36,10 +40,20 @@ def main(argv: list[str] | None = None) -> int:
                     metavar="NAME=INT", help="define a symbol (overrides .define)")
     ap.add_argument("--origin", type=int, default=0, help="load address (default 0)")
     ns = ap.parse_args(argv)
-    src = ns.input.read_text(encoding="utf-8")
+    try:
+        src = ns.input.read_text(encoding="utf-8")
+    except OSError as e:
+        print(f"{ns.input}: cannot read file: {e.strerror}", file=sys.stderr)
+        return 1
     if ns.disasm:
-        img = json.loads(src)
-        text = disassemble([int(w, 16) for w in img["words"]], labels=img.get("labels"))
+        try:
+            img = json.loads(src)
+            words = [int(w, 16) if isinstance(w, str) else _bad_word(w) for w in img["words"]]
+            text = disassemble(words, labels=img.get("labels"))
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            print(f"{ns.input}: not a pasm JSON image ({type(e).__name__}: {e}); expected "
+                  '{"words": ["0x..."], "labels": {...}}', file=sys.stderr)
+            return 1
         (ns.output.write_text(text, encoding="utf-8") if ns.output else sys.stdout.write(text))
         return 0
     try:

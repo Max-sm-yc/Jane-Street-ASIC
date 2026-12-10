@@ -88,10 +88,13 @@ def assemble(src: str, *, origin: int = 0, defines: dict[str, int] | None = None
     cfg = p.config.cfg
     words, smap = [], []
     for st in p.stmts:
-        if st.kind == "word":
-            words.append(_word(st, lookup))
-        else:
-            words.append(_instruction(st, lookup, cfg.side_count))
+        try:
+            if st.kind == "word":
+                words.append(_word(st, lookup))
+            else:
+                words.append(_instruction(st, lookup, cfg.side_count))
+        except AsmError as e:
+            raise e.with_note(st.ctx) from None
         smap.append(st.line)
     assert len(words) <= IMEM_DEPTH
     return Program(words, cfg, dict(p.labels), smap, p.origin)

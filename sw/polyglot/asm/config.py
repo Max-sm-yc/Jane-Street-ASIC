@@ -29,7 +29,7 @@ def _fields() -> list[str]:
 def valid_keys() -> list[str]:
     coder = [f"{c}.{f.name}" for c in ("coder_tx", "coder_rx")
              for f in dataclasses.fields(CoderConfig)]
-    return sorted(_fields() + ["crc_a", "crc_b", "div", "baud", "fclk"] + coder)
+    return sorted(_fields() + ["crc_a", "crc_b", "div", "baud", "fclk", "ticks_per_bit"] + coder)
 
 
 class ConfigBuilder:
@@ -38,6 +38,7 @@ class ConfigBuilder:
         self.seen: set[str] = set()
         self.div: float | None = None
         self.baud: int | None = None
+        self.ticks_per_bit: int | None = None
         self.fclk: int | None = None
 
     def set(self, key: str, value, line: int, col: int = 0) -> None:
@@ -66,7 +67,7 @@ class ConfigBuilder:
                 opts = ", ".join(sorted(k.upper() for k in CRC_PRESETS))
                 raise AsmError(f"{key}: unknown CRC preset {v!r} (known: {opts})", line, col)
             self.cfg = dataclasses.replace(self.cfg, **{key: CRC_PRESETS[name]})
-        elif key in ("div", "baud", "fclk"):
+        elif key in ("div", "baud", "fclk", "ticks_per_bit"):
             if key == "div":
                 if isinstance(v, str):
                     raise AsmError(f"div: expected a number, got {v!r}", line, col)
@@ -107,19 +108,27 @@ class ConfigBuilder:
         self.cfg = dataclasses.replace(self.cfg, **{which: dataclasses.replace(cur, **{fld: v})})
 
     def _resolve_div(self, line: int, col: int) -> None:
-        """div=<clks per tick> or baud (+fclk): period in 8.8 fixed point, rounded."""
+        """div=<clks per tick> or baud (+fclk, ticks_per_bit): period in 16.8
+        fixed point (int*256 + frac), rounded half up."""
         if self.div is not None and self.baud is not None:
             raise AsmError("div and baud are mutually exclusive", line, col)
+        if self.div is not None and self.ticks_per_bit is not None:
+            raise AsmError("ticks_per_bit only applies together with baud", line, col)
         if self.div is not None:
             total = int(self.div * 256 + 0.5)
         elif self.baud is not None:
             fclk = self.fclk or F_CLK_DEFAULT
-            total = (fclk * 512 + self.baud) // (2 * self.baud)
+            den = self.baud * (self.ticks_per_bit or 1)
+            total = (fclk * 512 + den) // (2 * den)
         else:
             return
-        if total < 1 or total >> 8 > INT_MAX:
-            raise AsmError(f"div out of range: {total / 256:g} clks per tick "
-                           f"(valid 1/256 .. {INT_MAX}.99)", line, col)
+        if total < 256:
+            raise AsmError(f"div={total / 256:.4g} clks per tick is below 1.0 (the divider "
+                           "cannot tick faster than every clk); lower baud or ticks_per_bit",
+                           line, col)
+        if total >> 8 > INT_MAX:
+            raise AsmError(f"div={total / 256:g} clks per tick is above the maximum "
+                           f"{INT_MAX}.99", line, col)
         self.cfg = dataclasses.replace(self.cfg, div_int=total >> 8, div_frac=total & 255)
 
     def apply(self, toks: Sequence[Token], lookup: Callable[[Token], int], line: int) -> None:

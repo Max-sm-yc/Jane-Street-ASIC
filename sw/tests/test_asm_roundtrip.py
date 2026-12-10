@@ -146,5 +146,28 @@ def test_uart_tx_integration():
         chip.step()
     chip.ctrl(run=0b11)
     trace = [chip.step()[0] for _ in range(60 * 10 * 5 + 600)]
-    assert sample_uart(trace, 60, 4) == msg0     # 1 Mbaud at 60 MHz = 60 clks/bit
-    assert sample_uart(trace, 60, 3) == msg1
+    # tick = div clks; the firmware spends 2 ticks per bit
+    period = p0.config.div_int * 256 + p0.config.div_frac
+    assert period == 30 * 256
+    ticks_per_bit = 2
+    bit_clks = period // 256 * ticks_per_bit
+    assert bit_clks * 1_000_000 == 60_000_000          # 1 Mbaud at 60 MHz
+    assert sample_uart(trace, bit_clks, 4) == msg0     # 1 Mbaud at 60 MHz = 60 clks/bit
+    assert sample_uart(trace, bit_clks, 3) == msg1
+
+
+def test_jtab_window_beyond_isr_is_dot_word():
+    w = encode(Instr(Op.JTAB, args={"base": 0, "lo": 31, "width": 4}))
+    assert ".word" in disassemble([w])
+    assert assemble(disassemble([w])).words == [w]
+
+
+def test_cli_disasm_bad_json(tmp_path):
+    for body in ("not json", "{}", '{"words": ["zz"]}', '{"words": [1]}'):
+        f = tmp_path / "bad.json"
+        f.write_text(body)
+        r = run_cli("--disasm", f)
+        assert r.returncode == 1, body
+        assert "Traceback" not in r.stderr and "bad.json" in r.stderr, body
+    r = run_cli("--disasm", tmp_path / "missing.json")
+    assert r.returncode == 1 and "Traceback" not in r.stderr

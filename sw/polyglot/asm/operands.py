@@ -89,11 +89,15 @@ def h_jmp(a: Args) -> Result:
             spelled, n = t.low + "--", 2
         elif a.is_op("!=", 1) and a.peek(2) and a.peek(2).kind == "IDENT":
             spelled, n = f"{t.low}!={a.peek(2).low}", 3
-    if spelled in COND_NAMES and (n > 1 or len(a.t) > 1):
+    nxt = a.peek(n)
+    # a bare word is a condition only if a target follows (not an operator
+    # that continues an expression such as ``pin+1``)
+    bare_ok = n > 1 or (nxt is not None and (nxt.kind != "OP" or nxt.text == ","))
+    if spelled in COND_NAMES and bare_ok:
         a.i += n
         cond = COND_NAMES[spelled]
         a.comma()
-    elif spelled is not None and (n > 1 or t.text == "!"):
+    elif spelled is not None and (n > 1 or t.text == "!" or bare_ok):
         raise a.err(f"unknown condition {spelled!r}; valid: {', '.join(COND_NAMES)}", t)
     else:
         cond = Cond.ALWAYS
@@ -108,6 +112,8 @@ def h_wait(a: Args) -> Result:
         idx = a.opt_keyword(EDGE_IDX)
         if idx is None:
             idx = a.expr("edge index (any, rising, falling or 0..2)")
+    elif src in (WAIT_SRC["pin"], WAIT_SRC["gpio"]):
+        idx = a.ranged("index", 0, 15)      # 16 pins; 16-31 would alias 0-15
     else:
         idx = a.expr("index")
     args = {"pol": pol, "src": src, "idx": idx}
@@ -210,6 +216,9 @@ def h_jtab(a: Args) -> Result:
     lo = a.expr("low bit")
     a.comma(required=True)
     width = a.ranged("width", 1, 8)
+    if lo + width > 32:
+        raise a.err(f"lo+width = {lo + width} reads past ISR bit 31 (isa.md reads those "
+                    "bits as 0, which is almost never intended); keep lo+width <= 32")
     return Op.JTAB, {"base": base, "lo": lo, "width": width & 7}
 
 

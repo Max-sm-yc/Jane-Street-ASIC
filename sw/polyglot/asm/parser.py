@@ -3,6 +3,7 @@ parsed in pass 2 (assembler.py), when every label is known."""
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -23,6 +24,7 @@ class Stmt:
     addr: int
     mnemonic: Token | None
     toks: list[Token]         # operands and suffix (instr) or the expression (word)
+    ctx: str = ""             # " [in macro ...]" note for errors in expanded code
 
 
 @dataclass
@@ -49,32 +51,43 @@ def parse(src: str, origin: int, defines: dict[str, int]) -> Parsed:
     lines = Expander().run(src)
     i = 0
     while i < len(lines):
-        n, text = lines[i]
+        n, text, ctx = lines[i]
         i += 1
-        toks = tokenize(text, n)
-        while len(toks) >= 2 and toks[0].kind == "IDENT" and toks[1].text == ":":
-            name = toks[0].text
-            if name in sym:
-                raise AsmError(f"label {name!r} is already defined", n, toks[0].col)
-            sym[name] = out.labels[name] = addr
-            toks = toks[2:]
-        if not toks:
-            continue
-        head = toks[0]
-        if head.kind != "IDENT":
-            raise AsmError(f"expected a mnemonic or directive, got {head.text!r}", n, head.col)
-        word, rest = head.low, toks[1:]
-        if word.startswith("."):
-            if word == ".config":     # may span lines until the closing brace
-                while not any(t.text == "}" for t in rest) and i < len(lines):
-                    rest = rest + tokenize(lines[i][1], lines[i][0])
-                    i += 1
-            addr = _directive(out, word, rest, head, lookup, external, addr)
-            continue
-        if word not in MNEMONIC_OPS:
-            raise AsmError(f"unknown mnemonic {head.text!r}", n, head.col)
-        addr = _emit(out, Stmt("instr", n, addr, head, rest), addr)
+        try:
+            toks = tokenize(text, n)
+            while len(toks) >= 2 and toks[0].kind == "IDENT" and toks[1].text == ":":
+                name = toks[0].text
+                if name in sym:
+                    raise AsmError(f"label {name!r} is already defined", n, toks[0].col)
+                sym[name] = out.labels[name] = addr
+                toks = toks[2:]
+            if not toks:
+                continue
+            head = toks[0]
+            if head.kind != "IDENT":
+                raise AsmError(f"expected a mnemonic or directive, got {head.text!r}", n, head.col)
+            word, rest = head.low, toks[1:]
+            if word.startswith("."):
+                if word == ".config":     # may span lines until the closing brace
+                    while not any(t.text == "}" for t in rest) and i < len(lines):
+                        rest = rest + tokenize(lines[i][1], lines[i][0])
+                        i += 1
+                addr = _directive(out, word, rest, head, lookup, external, addr, ctx)
+                continue
+            if word not in MNEMONIC_OPS:
+                raise AsmError(_unknown_mnemonic(head, rest), n, head.col)
+            addr = _emit(out, Stmt("instr", n, addr, head, rest, ctx), addr)
+        except AsmError as e:
+            raise e.with_note(ctx) from None
     return out
+
+
+def _unknown_mnemonic(head: Token, rest: Sequence[Token]) -> str:
+    msg = f"unknown mnemonic {head.text!r}"
+    if rest and rest[0].kind == "IDENT" and rest[0].low in MNEMONIC_OPS:
+        return msg + f" (missing ':' after label? try '{head.text}:')"
+    close = difflib.get_close_matches(head.low, MNEMONIC_OPS, n=1)
+    return msg + (f" (did you mean {close[0]!r}?)" if close else "")
 
 
 def _emit(out: Parsed, stmt: Stmt, addr: int) -> int:
@@ -86,7 +99,7 @@ def _emit(out: Parsed, stmt: Stmt, addr: int) -> int:
 
 
 def _directive(out: Parsed, word: str, rest: Sequence[Token], head: Token,
-               lookup, external: set[str], addr: int) -> int:
+               lookup, external: set[str], addr: int, ctx: str = "") -> int:
     n, sym = head.line, out.symbols
     if word == ".define":
         if not rest or rest[0].kind != "IDENT" or len(rest) < 2:
@@ -122,7 +135,7 @@ def _directive(out: Parsed, word: str, rest: Sequence[Token], head: Token,
     elif word == ".word":
         if not rest:
             raise AsmError(".word needs a value", n, head.col)
-        return _emit(out, Stmt("word", n, addr, None, list(rest)), addr)
+        return _emit(out, Stmt("word", n, addr, None, list(rest), ctx), addr)
     elif word == ".config":
         out.config.apply(rest, lookup, n)
     elif word in (".wrap", ".wrap_target"):

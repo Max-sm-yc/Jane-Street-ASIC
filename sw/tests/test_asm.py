@@ -123,7 +123,7 @@ def test_return_types():
 
 
 # -- errors ------------------------------------------------------------------
-def bad(src, line, frag=""):
+def bad(src, line, frag):
     with pytest.raises(AsmError) as ei:
         assemble(src)
     assert ei.value.line == line, ei.value
@@ -158,7 +158,7 @@ def test_range_errors():
     bad("wait 1 edge 3", 1, "idx")
     bad("jtab 0, 0, 9", 1, "width")
     bad("jtab 0, 32, 1", 1, "lo")
-    bad("cfg crc_ctl, 2", 1, "")
+    bad("cfg crc_ctl, 2", 1, "undefined bits")
     bad("cfg coder_tx mode=9", 1, "mode")
     bad("cfg line_force en=2", 1, "en")
     bad("wait 1 pin 3 timeout 256", 1, "alt")
@@ -167,20 +167,20 @@ def test_range_errors():
 
 def test_syntax_errors():
     bad("frobnicate x", 1, "frobnicate")
-    bad("mov x", 1, "")
+    bad("mov x", 1, "expected ','")
     bad("set q, 1", 1, "q")
-    bad("push iffull iffull", 1, "")
+    bad("push iffull iffull", 1, "given twice")
     bad("pull iffull", 1, "iffull")
     bad("add x, x", 1, "other")
-    bad("nop 3", 1, "")
-    bad("nop [1] side 1", 1, "")
-    bad("jmp @", 1, "")
+    bad("nop 3", 1, "unexpected '3'")
+    bad("nop [1] side 1", 1, "before '[delay]'")
+    bad("jmp @", 1, "unexpected character")
     bad("x: x: nop", 1, "x")
     bad(".wrap_target\nnop", 1, "wrap")
     bad(".wrap", 1, "wrap")
     bad(".bogus", 1, "bogus")
     bad(".origin 1\nnop\n.origin 2", 3, "origin")
-    e = bad("nop\n  jmp 3 +", 2)
+    e = bad("nop\n  jmp 3 +", 2, "ends too early")
     assert e.col == 9   # the dangling '+'
     assert "line 2" in str(e)
 
@@ -210,7 +210,7 @@ def test_label_expr_and_external_defines():
 
 def test_expr_errors():
     bad("set x, 1/0", 1, "zero")
-    bad("set x, (1", 1, "")
+    bad("set x, (1", 1, "missing ')'")
     bad(".define A\nnop", 1, "define")
     bad(".define A 1\n.define A 2", 2, "A")
 
@@ -291,7 +291,7 @@ def test_config_div_baud():
 def test_config_errors():
     e = bad(".config { frob=1 }", 1, "frob")
     assert "out_base" in str(e) and "baud" in str(e)
-    bad(".config { out_base=99 }", 1, "out_base")
+    bad(".config { out_base=99 }", 1, "out_base: out_base must be 0..15")
     bad(".config { crc_a=NOPE }", 1, "NOPE")
     bad(".config { div=0 }", 1, "div")
     bad(".config { div=70000 }", 1, "div")
@@ -299,3 +299,63 @@ def test_config_errors():
     bad(".config { out_base=1\nnop", 1, "}")
     bad(".config { out_base }", 1, "out_base")
     bad("nop\n.config { out_base=1 out_base=2 }", 2, "out_base")
+
+
+# -- review fixes (round 1) -------------------------------------------------------
+def test_wait_pin_gpio_idx_range():
+    for src in ("pin", "gpio"):
+        assemble(f"wait 1 {src} 15")
+        bad(f"wait 1 {src} 16", 1, "index 16 out of range 0..15")
+    assemble("wait 1 irq 7")
+
+
+def test_ticks_per_bit():
+    c = assemble(".config { baud=1000000 fclk=60000000 ticks_per_bit=2 }").config
+    assert (c.div_int, c.div_frac) == (30, 0)
+    c = assemble(".config { baud=115200 fclk=60000000 ticks_per_bit=8 }").config
+    assert c.div_int * 256 + c.div_frac == (60_000_000 * 256 * 2 + 115200 * 8) // (2 * 115200 * 8)
+    c = assemble(".config { ticks_per_bit=2 baud=1000000 }").config   # default fclk
+    assert c.div_int == 30
+    bad(".config { div=4 ticks_per_bit=2 }", 1, "ticks_per_bit")
+    bad(".config { baud=9600 ticks_per_bit=0 }", 1, "ticks_per_bit must be positive")
+
+
+def test_div_below_one_rejected():
+    bad(".config { div=0.5 }", 1, "below 1.0")
+    assert assemble(".config { div=1 }").config.div_int == 1
+    bad(".config { baud=100000000 fclk=60000000 }", 1, "below 1.0")
+
+
+def test_unknown_mnemonic_hints():
+    bad("start\n  set x, 1", 1, "unknown mnemonic 'start'")
+    bad("loop set x, 1", 1, "missing ':' after label?")
+    bad("jmpp 3", 1, "did you mean 'jmp'?")
+    bad("pul block", 1, "did you mean 'pull'?")
+
+
+def test_jmp_condition_diagnostics():
+    bad("jmp xx foo", 1, "unknown condition 'xx'")
+    e = bad("jmp !z foo", 1, "unknown condition '!z'")
+    assert "x--" in str(e) and "!ltx_empty" in str(e)   # valid list
+    p = assemble("pin: nop\njmp pin+0\njmp pin + 1")   # a label that is named like a cond
+    assert p.words[1] == E(Op.JMP, target=0) and p.words[2] == E(Op.JMP, target=1)
+    q = assemble("jmp pin, 3\njmp pin 3\njmp 1+1")
+    assert q.words[0] == q.words[1] == E(Op.JMP, cond=Cond.PIN, target=3)
+    assert q.words[2] == E(Op.JMP, target=2)
+
+
+def test_macro_name_collisions():
+    bad(".macro jmp a\nnop\n.endm", 1, "collides with a mnemonic")
+    bad(".macro nop\nnop\n.endm", 1, "collides with a mnemonic")
+    bad(".macro .word a\nnop\n.endm", 1, "collides with a directive")
+
+
+def test_macro_body_error_reports_both_lines():
+    e = bad(".macro m a\nnop\nset x, \\a\n.endm\nnop\nm 70000", 6, "SET.imm=70000")
+    assert "body line 3" in str(e) and "macro 'm'" in str(e) and "invoked at line 6" in str(e)
+
+
+def test_jtab_window_beyond_isr():
+    assemble("jtab 0, 29, 3")
+    bad("jtab 0, 30, 3", 1, "lo+width = 33")
+    bad("jtab 0, 25, 8", 1, "lo+width = 33")

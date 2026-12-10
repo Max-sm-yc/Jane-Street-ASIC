@@ -54,6 +54,8 @@ def _format(i: Instr, tgt) -> str:
     if op is Op.WAIT:
         if not a["timeout_en"] and a["alt"]:
             raise _NotCanonical
+        if a["src"] in (WAIT_SRC["pin"], WAIT_SRC["gpio"]) and a["idx"] > 15:
+            raise _NotCanonical      # aliases pin idx-16; the assembler rejects it
         idx = str(a["idx"])
         if a["src"] == WAIT_SRC["edge"]:
             idx = _name(EDGE_IDX, a["idx"])
@@ -84,6 +86,8 @@ def _format(i: Instr, tgt) -> str:
     if op is Op.CRC:
         return f"crc {_name(CRC_OPS, a['op'])}"
     if op is Op.JTAB:
+        if a["lo"] + (a["width"] or 8) > 32:
+            raise _NotCanonical      # the assembler rejects windows past ISR bit 31
         return f"jtab {tgt(a['base'])}, {a['lo']}, {a['width'] or 8}"
     if op in ALU_OPS:
         d = "y" if a["dst"] else "x"
