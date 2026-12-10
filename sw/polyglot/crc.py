@@ -77,6 +77,9 @@ def crc_bytes(cfg: CrcConfig, data: bytes) -> int:
     return c.value()
 
 
+# Library presets: used by tests and firmware (host-loaded into a bank). They are
+# NOT the EngineConfig defaults; the default banks are INERT_CRC.
+INERT_CRC = CrcConfig(32, 0, 0, False, False, 0, 0)
 CRC5_USB = CrcConfig(5, 0x05, 0x1F, True, True, 0x1F, 0x0C)
 CRC16_USB = CrcConfig(16, 0x8005, 0xFFFF, True, True, 0xFFFF, 0x800D)
 CRC32_ETH = CrcConfig(32, 0x04C11DB7, 0xFFFFFFFF, True, True, 0xFFFFFFFF, 0xC704DD7B)

@@ -36,7 +36,7 @@ Polyglot is our entry to the Jane Street protocol-emulator ASIC competition: IHP
 - **2026-12-09:** design approved. Implementation plan: `docs/superpowers/plans/2026-12-09-polyglot-roadmap.md`.
 - **Done (2026-12-09, all pushed):**
   - **A1:** the TT 8x4 flow with an IHP SRAM macro is green in CI (gds, precheck, gl_test, viewer). GitHub Pages is enabled.
-  - **P1–P6:** the Python golden model in `sw/polyglot`: ISA v1, CRC, divider, line coder, and the engine with its LINE port. `cd sw && python -m pytest -q` passes 112 tests. `docs/isa.md` is the binding executable spec, including its "Model decisions" and "Changelog" sections.
+  - **P1–P6:** the Python golden model in `sw/polyglot`: ISA v1.1, CRC, divider, line coder, and the engine with its LINE port. `cd sw && python -m pytest -q` passes the full suite. `docs/isa.md` is the binding executable spec, including its "Model decisions" and "Changelog" sections.
   - **A3-CI:** a Hardcaml fetch-loop stub (`hw/`) with `RM_IHPSG13_1P_256x32_c2_bm_bist` as `core.imem0`. It is generated in CI (`.github/workflows/hw.yaml`) and hardened at 8x4 with a 14 ns clock: precheck and GL green.
     - Fetch-path slack is 5.716 ns at 14 ns (slow corner). The macro's clk-to-Q is 5.52 ns.
     - Stdcell area is 34.5k um2 (1758 cells). The 256x32 macro is 49.5k um2. The core is 1.208 mm2.
@@ -45,10 +45,12 @@ Polyglot is our entry to the Jane Street protocol-emulator ASIC competition: IHP
   - **IR drop:** `RUN_IRDROP_REPORT` is 0. With it on, the run fails with PSM-0043 (shorted VPWR at `core.imem0`) and PSM-0069. Two fixes were tried. The macro x-offset and `FP_PDN_VOFFSET` alignment are untried. This is a Dec 12 gate item.
   - Hardcaml reset is generated as async. Decide sync vs. async in Phase 2.
 - **Rulings made during execution** (also recorded in `docs/isa.md`):
-  - SET imm is 15 bits.
+  - SET imm is 16 bits (dst 2 bits); SETR (op 16) writes TMR, MATCHV, MATCHM and DIV (ISA v1.1).
+  - MATCH tests the newest 16 ISR bits.
   - There are two host-loaded CRC banks (crc_a and crc_b), selected by CFG CRC_CTL.
   - Coder mode 4 was removed; stuffing is set orthogonally via stuff_len.
-  - SE0 is queued.
+  - The line force (CFG LINE_FORCE) is queued behind buffered data.
+  - Each CRC bank has its own register.
   - Cond 18 is LTX_EMPTY, 19 is LRX_AVAIL and 20 is NOT_LTX_EMPTY.
   - The Chip applies a 2-flop input sync.
   - Pin priority is line, then side, then OUT/SET.

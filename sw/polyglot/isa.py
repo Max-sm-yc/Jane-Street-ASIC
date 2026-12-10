@@ -1,4 +1,4 @@
-"""Polyglot ISA v1: single source of truth for the instruction encoding.
+"""Polyglot ISA v1.1: single source of truth for the instruction encoding.
 
 32-bit word: [31:27] op, [26:22] delay, [21:18] side, [17:0] operand.
 Operand fields are packed MSB-first in FIELDS order, left-justified in the
@@ -35,6 +35,7 @@ class Op(IntEnum):
     AND = 13
     OR = 14
     XOR = 15
+    SETR = 16
 
 
 class Cond(IntEnum):
@@ -52,7 +53,7 @@ class Cond(IntEnum):
     NOT_MATCH = 11
     CRC_OK = 12
     NOT_CRC_OK = 13
-    SE0 = 14
+    RX_BOTH_LOW = 14
     STUFF_ERR = 15
     TMR_Z = 16
     IRQ_SET = 17
@@ -114,10 +115,15 @@ class SetDst(IntEnum):
     PINDIRS = 1
     X = 2
     Y = 3
-    TMR = 4
-    MATCHV = 5
-    MATCHM = 6
-    DIV = 7
+
+
+class SetrDst(IntEnum):
+    """SETR destinations: the 16-bit control registers."""
+
+    TMR = 0
+    MATCHV = 1
+    MATCHM = 2
+    DIV = 3
 
 
 class CrcOp(IntEnum):
@@ -133,6 +139,7 @@ class CfgSel(IntEnum):
     CRC_CTL = 2
     RESYNC = 3
     DIV_FRAC = 4
+    LINE_FORCE = 5
 
 
 # PUSHPULL dir values.
@@ -148,8 +155,8 @@ FIELDS: dict[Op, tuple[tuple[str, int], ...]] = {
     Op.PUSHPULL: (("dir", 1), ("if_fullempty", 1), ("block", 1)),
     Op.MOV: (("dst", 3), ("op", 2), ("src", 3)),
     Op.IRQ: (("clr", 1), ("wait", 1), ("idx", 3)),
-    # imm is 15 bits: dst(3)+imm(16) would be 19 > 18 operand bits.
-    Op.SET: (("dst", 3), ("imm", 15)),
+    Op.SET: (("dst", 2), ("imm", 16)),
+    Op.SETR: (("dst", 2), ("imm", 16)),
     Op.CFG: (("sel", 4), ("imm", 14)),
     Op.CRC: (("op", 2),),
     Op.JTAB: (("base", TARGET_BITS), ("lo", 5), ("width", 3)),
@@ -232,11 +239,12 @@ MAX_COND = Cond.NOT_LTX_EMPTY
 MAX_CODER_MODE = 3
 # CfgSel -> mask of defined imm bits (all other bits must be 0).
 CFG_IMM_MASK = {
-    CfgSel.CODER_TX: 0x1FFF,
+    CfgSel.CODER_TX: 0x0FFF,
     CfgSel.CODER_RX: 0x0FFF,
     CfgSel.CRC_CTL: 0x0001,
     CfgSel.RESYNC: 0x001F,
     CfgSel.DIV_FRAC: 0x00FF,
+    CfgSel.LINE_FORCE: 0x000F,
 }
 
 

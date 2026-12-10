@@ -8,14 +8,14 @@ Resync: ``step(resync_edge=True)`` *replaces* the accumulate on that clk:
 acc = period//2, and that clk never ticks. The next tick then lands about
 half a period later (mid-bit).
 
-ISA mapping: SET DIV writes the 15-bit integer part (``set_int``). CFG
+ISA mapping: SETR DIV writes the 16-bit integer part (``set_int``). CFG
 DIV_FRAC imm[7:0] is the fraction (``set_frac``, 0..255). Setters do not touch ``acc``; if a
 smaller period leaves acc >= period, every clk ticks until acc < period; acc
 falls by (period - 256) per clk, so with period <= 256 it ticks every clk
 anyway.
 """
 
-INT_MAX = 0x7FFF
+INT_MAX = 0xFFFF
 FRAC_IMM_MAX = 0xFF
 
 
@@ -30,9 +30,9 @@ class Divider:
         self.acc = 0
 
     def set_int(self, v: int) -> None:
-        """SET DIV: 15-bit integer part."""
+        """SETR DIV: 16-bit integer part."""
         if not 0 <= v <= INT_MAX:
-            raise ValueError("SET DIV is 15 bits")
+            raise ValueError("SETR DIV is 16 bits")
         self.int_part = v
 
     def set_frac(self, v: int) -> None:

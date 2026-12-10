@@ -6,6 +6,7 @@ from polyglot.isa import (
     FIELDS,
     IMEM_DEPTH,
     TARGET_BITS,
+    CfgSel,
     Cond,
     Instr,
     Op,
@@ -32,8 +33,8 @@ def _rand_instr(rng: random.Random, op: Op) -> Instr:
     elif op is Op.IRQ:
         args["wait"] = 0 if args["clr"] else args["wait"]
     elif op is Op.CFG:
-        sel = args["sel"] = rng.randrange(5)
-        masks = {0: 0x1FFF, 1: 0xFFF, 2: 0x1, 3: 0x1F, 4: 0xFF}
+        sel = args["sel"] = rng.randrange(6)
+        masks = {0: 0xFFF, 1: 0xFFF, 2: 0x1, 3: 0x1F, 4: 0xFF, 5: 0xF}
         imm = rng.randrange(masks[sel] + 1)
         if sel in (0, 1):
             imm = (imm & ~15) | rng.randrange(4)
@@ -48,6 +49,9 @@ def test_constants():
     assert TARGET_BITS == 9
     assert len(Cond) == 21 and Cond.IRQ_SET == 17
     assert Cond.LTX_EMPTY == 18 and Cond.LRX_AVAIL == 19 and Cond.NOT_LTX_EMPTY == 20
+    assert Cond.RX_BOTH_LOW == 14 and not hasattr(Cond, "SE0")
+    assert Op.SETR == 16 and len(Op) == 17
+    assert CfgSel.LINE_FORCE == 5
 
 
 def test_roundtrip_all_ops():
@@ -108,9 +112,10 @@ def test_operand_fits_18_bits():
 
 
 def test_decode_rejects_bad_opcode():
-    for opv in range(16, 32):
+    for opv in range(17, 32):
         with pytest.raises(ValueError):
             decode(opv << 27)
+    assert decode(16 << 27).op is Op.SETR
     with pytest.raises(ValueError):
         decode(1 << 32)
 
@@ -135,12 +140,14 @@ def test_reserved_encodings_raise_decode_passes():
         (Op.WAIT, dict(src=WaitSrc.IRQ, idx=8)),
         (Op.MOV, dict(dst=0, op=3, src=0)),
         (Op.IRQ, dict(clr=1, wait=1, idx=0)),
-        (Op.CFG, dict(sel=5, imm=0)),
+        (Op.CFG, dict(sel=6, imm=0)),
         (Op.CFG, dict(sel=15, imm=0)),
         (Op.CFG, dict(sel=CfgSel.CODER_TX, imm=5)),
         (Op.CFG, dict(sel=CfgSel.CODER_TX, imm=4)),
         (Op.CFG, dict(sel=CfgSel.CODER_RX, imm=15)),
         (Op.CFG, dict(sel=CfgSel.CRC_CTL, imm=2)),
+        (Op.CFG, dict(sel=CfgSel.LINE_FORCE, imm=0x10)),
+        (Op.CFG, dict(sel=CfgSel.CODER_TX, imm=1 << 12)),
     ]
     for op, args in cases:
         _bad(op, **args)
@@ -161,7 +168,11 @@ def test_cfg_undefined_imm_bits_raise():
     _bad(Op.CFG, sel=CfgSel.CODER_TX, imm=1 << 13)
     _bad(Op.CFG, sel=CfgSel.CODER_RX, imm=1 << 12)
     _bad(Op.CFG, sel=CfgSel.CODER_RX, imm=1 << 13)
-    for sel, bit in ((CfgSel.CODER_TX, 11), (CfgSel.CODER_TX, 12), (CfgSel.CODER_RX, 11)):
+    _bad(Op.CFG, sel=CfgSel.CODER_TX, imm=1 << 12)  # force_se0 removed in v1.1
+    _bad(Op.CFG, sel=CfgSel.LINE_FORCE, imm=1 << 4)
+    _bad(Op.CFG, sel=CfgSel.LINE_FORCE, imm=1 << 13)
+    encode(Instr(Op.CFG, args=dict(sel=CfgSel.LINE_FORCE, imm=0xF)))
+    for sel, bit in ((CfgSel.CODER_TX, 11), (CfgSel.CODER_RX, 11)):
         encode(Instr(Op.CFG, args=dict(sel=sel, imm=1 << bit)))
     _bad(Op.CFG, sel=CfgSel.CRC_CTL, imm=1 << 1)
     _bad(Op.CFG, sel=CfgSel.CRC_CTL, imm=1 << 7)
@@ -186,3 +197,19 @@ def test_non_int_and_bool_raise_typeerror():
         encode(Instr(Op.JMP, args={"cond": 0, "target": 1.0}))
     with pytest.raises(TypeError):
         encode(Instr(Op.JMP, delay=1.5, args={"cond": 0, "target": 0}))
+
+
+def test_set_setr_layout_and_widths():
+    from polyglot.isa import SetDst, SetrDst
+
+    assert FIELDS[Op.SET] == (("dst", 2), ("imm", 16))
+    assert FIELDS[Op.SETR] == (("dst", 2), ("imm", 16))
+    assert [d.value for d in SetDst] == [0, 1, 2, 3]
+    assert (SetDst.PINS, SetDst.PINDIRS, SetDst.X, SetDst.Y) == (0, 1, 2, 3)
+    assert (SetrDst.TMR, SetrDst.MATCHV, SetrDst.MATCHM, SetrDst.DIV) == (0, 1, 2, 3)
+    for op in (Op.SET, Op.SETR):
+        i = Instr(op, args=dict(dst=3, imm=0xFFFF))
+        assert decode(encode(i)) == i
+        _bad(op, dst=0, imm=1 << 16)
+        _bad(op, dst=4, imm=0)
+    assert encode(Instr(Op.SETR, args=dict(dst=1, imm=0xABCD))) == (16 << 27) | (1 << 16) | 0xABCD

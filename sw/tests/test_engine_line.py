@@ -7,7 +7,6 @@ from polyglot.isa import (CfgSel, Cond, CrcOp, Instr, MovReg, Op, OutDst, SetDst
                           WaitSrc, encode)
 
 NRZ_EN = 1 << 11
-SE0 = 1 << 12
 
 
 def I(opc, /, delay=0, side=0, **args):
@@ -18,6 +17,10 @@ def cfg_tx(imm, **kw):
     return I(Op.CFG, sel=CfgSel.CODER_TX, imm=imm, **kw)
 
 
+def cfg_force(en=1, p=0, n=0, rel=0):
+    return I(Op.CFG, sel=CfgSel.LINE_FORCE, imm=en | p << 1 | n << 2 | rel << 3)
+
+
 def cfg_rx(imm):
     return I(Op.CFG, sel=CfgSel.CODER_RX, imm=imm)
 
@@ -25,6 +28,7 @@ def cfg_rx(imm):
 def eng(prog, **cfg):
     # park pc on a self-jump after the program so it never re-executes
     halt = I(Op.JMP, cond=Cond.ALWAYS, target=len(prog))
+    cfg.setdefault("crc_a", CRC16_USB)
     return Engine(EngineConfig(**cfg), list(prog) + [halt])
 
 
@@ -111,9 +115,9 @@ def test_diff_drive_uses_two_pins_and_idle_j():
     assert e.pins_out == 0b01 << 4  # J on the physical pins
 
 
-def test_force_se0_is_queued_behind_data():
+def test_line_force_is_queued_behind_data():
     c = NRZ_EN | 1 | 1 << 10  # NRZI diff, idle J
-    e = eng([out_line(3), cfg_tx(c), cfg_tx(c | SE0)], out_base=0)
+    e = eng([out_line(3), cfg_tx(c), cfg_force(1)], out_base=0)
     e.osr, e.osr_cnt = 0b100, 0   # wire bits 0,0,1
     seq = []
     for _ in range(6):
@@ -122,21 +126,21 @@ def test_force_se0_is_queued_behind_data():
     # t0 OUT (coder off); t1 CFG en: bit 0 -> K; t2 CFG queues SE0: bit 0 -> J;
     # t3 bit 1 -> J (no transition); t4 SE0 starts; t5 SE0 holds
     assert seq[1:] == [0b10, 0b01, 0b01, 0b00, 0b00]
-    assert not e.flags["line_unf"] and e.snapshot()["se0_active"]
+    assert not e.flags["line_unf"] and e.snapshot()["force_active"]
 
 
 def test_queued_se0_waits_for_data_and_stuff_then_holds():
     cfg = CoderConfig(2, Enc.NRZ, diff=True, idle=1)
     c = cfg.to_cfg() | NRZ_EN
     # bits 1,1 -> stuff slot -> SE0 x N; all through instructions
-    prog = [out_line(2), cfg_tx(c), cfg_tx(c | SE0)]
+    prog = [out_line(2), cfg_tx(c), cfg_force(1)]
     e = eng(prog, coder_tx=cfg)
     e.osr, e.osr_cnt = 0b11, 0
     seq = []
     for _ in range(8):
         e.step(0, 0)
         s = e.snapshot()
-        seq.append((e.pins_out & 3, s["se0_pending"], s["se0_active"]))
+        seq.append((e.pins_out & 3, s["force_pending"], s["force_active"]))
     # t0 OUT, t1 slot bit1 (J? NRZ level 1 -> p=1,n=0), t2 CFG queues, bit 1 again
     assert seq[1][0] == 0b01 and seq[2][0] == 0b01
     # t3: stuff slot (0 -> p=0,n=1) goes out first, SE0 still pending
@@ -207,19 +211,19 @@ def test_coder_tx_rewrite_preserves_state_mid_packet():
     assert e2.snapshot()["tx_state"][1] == 1  # reset, then one bit sent
 
 
-def test_force_se0_release_resets_nrzi_reference_to_j():
+def test_line_force_release_resets_nrzi_reference_to_j():
     c = NRZ_EN | 1 | 1 << 10
-    prog = [out_line(0), cfg_tx(c), cfg_tx(c | SE0),
+    prog = [out_line(0), cfg_tx(c), cfg_force(1),
             I(Op.JMP, cond=Cond.NOT_LTX_EMPTY, target=3),
-            cfg_tx(c), I(Op.MOV, dst=MovReg.OSR, src=MovReg.NULL), out_line(1)]
+            cfg_force(0), I(Op.MOV, dst=MovReg.OSR, src=MovReg.NULL), out_line(1)]
     e = eng(prog)
     e.osr, e.osr_cnt = 0x1, 0  # wire bits 1,0,0,...: ends on K after toggles
     seen = False
     for _ in range(120):
         e.step(0, 0)
-        if e.snapshot()["se0_active"]:
+        if e.snapshot()["force_active"]:
             seen = True
-        if seen and not e.snapshot()["se0_active"]:
+        if seen and not e.snapshot()["force_active"]:
             break
     assert seen and e.pins_out & 3 == 0b01  # released: idle J slot right away
     assert e.line.tx.level == 1 and e.line.tx.ones == 0
@@ -239,13 +243,13 @@ def test_line_unf_only_after_sending():
     e = eng([cfg_tx(NRZ_EN)])
     run(e, 5)
     assert not e.flags["line_unf"]
-    # force_se0 clears the "sent" condition
+    # line force clears the "sent" condition
     e = eng([cfg_tx(NRZ_EN)])
     e.line.ltx.append(1)
     run(e, 1)
-    e.line.set_tx(NRZ_EN | SE0)
+    e.line.set_force(1)
     run(e, 1)
-    e.line.set_tx(NRZ_EN)
+    e.line.set_force(0)
     run(e, 3)
     assert not e.flags["line_unf"]
 
@@ -267,11 +271,11 @@ def test_rx_decode_nrzi_diff_with_hunt_and_flags():
     # K (transition)=0, K (no transition)=1, J=0
     rx_feed(e, [K, K, J], cfg)
     assert e.line.lrx == [0, 1, 0]
-    assert not e.se0
+    assert not e.rx_both_low
     rx_feed(e, [SE], cfg)
-    assert e.se0
+    assert e.rx_both_low
     rx_feed(e, [J, J], cfg)  # hunting after SE0: idle gives no bits
-    assert e.lrx_cnt == 3 and not e.se0
+    assert e.lrx_cnt == 3 and not e.rx_both_low
     # line error (1,1)
     rx_feed(e, [(1, 1)], cfg)
     assert e.flags["line_err"]
@@ -303,10 +307,10 @@ def test_stuff_err_sticky_cond_and_cleared_by_cfg_rx():
     assert not e.flags["stuff_err"]
 
 
-def test_conds_se0_lrx_avail():
+def test_conds_rx_both_low_lrx_avail():
     cfg = CoderConfig(0, Enc.NRZ, diff=True, idle=1)
     prog = [cfg_rx(cfg.to_cfg() | NRZ_EN), I(Op.JMP, cond=Cond.LRX_AVAIL, target=5),
-            I(Op.JMP, cond=Cond.SE0, target=6)]
+            I(Op.JMP, cond=Cond.RX_BOTH_LOW, target=6)]
     e = eng(prog, coder_rx=cfg)
     run(e, 1)
     run(e, 1, pins=0b01)  # J: hunting -> no bits; LRX_AVAIL false (sampled before)
@@ -504,9 +508,9 @@ def _tx_prog():
             I(Op.PUSHPULL, dir=1, block=1), out_line(8),
             I(Op.PUSHPULL, dir=1, block=1), out_line(8),
             I(Op.CRC, op=CrcOp.EMIT), I(Op.CRC, op=CrcOp.DISABLE), cfg_tx(c),
-            cfg_tx(c | SE0),                                  # queue the EOP
+            cfg_force(1),                                  # queue the EOP
             I(Op.JMP, cond=Cond.NOT_LTX_EMPTY, target=10),     # 1-instr poll
-            cfg_tx(c),                                         # release
+            cfg_force(0),                                      # release
             cfg_tx(0), I(Op.JMP, cond=Cond.ALWAYS, target=13)]
 
 
@@ -519,9 +523,9 @@ def _rx_prog():
 
 
 def _packet(data):
-    tx = Engine(EngineConfig(div_int=5, coder_tx=USB, out_base=0), _tx_prog())
+    tx = Engine(EngineConfig(div_int=5, coder_tx=USB, out_base=0, crc_a=CRC16_USB), _tx_prog())
     rx = Engine(EngineConfig(div_int=5, coder_rx=USB, in_base=0, autopush=True,
-                             push_thresh=8, coder_tx=USB), _rx_prog())
+                             push_thresh=8, coder_tx=USB, crc_a=CRC16_USB), _rx_prog())
     tx.tx_fifo.extend([0x80, data])  # SYNC (LSB first: 0000_0001) and payload
     wire, slots = 0b01, []
     for _ in range(1500):
@@ -548,3 +552,136 @@ def test_usb_like_packet_loopback(data):
     assert s[first:first + 10] == [0] * 10 and s[first + 10] == 0b01
 
 
+
+
+# --- generic LINE_FORCE (v1.1) --------------------------------------------------
+DIFF_EN = NRZ_EN | 1 << 10
+
+
+def test_line_force_arbitrary_levels_and_release_oe():
+    for p_, n_ in ((1, 1), (0, 1), (1, 0), (0, 0)):
+        e = eng([cfg_tx(DIFF_EN), cfg_force(1, p_, n_)], out_base=0)
+        run(e, 3)
+        assert e.pins_out & 3 == p_ | n_ << 1 and e.pins_oe & 3 == 3
+        assert e.snapshot()["force_active"] and e.snapshot()["force_imm"] == 1 | p_ << 1 | n_ << 2
+    # release_oe: both line pins Hi-Z while the force holds
+    e = eng([cfg_tx(DIFF_EN), cfg_force(1, 1, 0, 1)], out_base=4,
+            side_count=0)
+    run(e, 1)
+    assert e.pins_oe & (3 << 4) == 3 << 4  # coder drives until the force starts
+    run(e, 2)
+    assert e.snapshot()["force_active"] and e.pins_oe & (3 << 4) == 0
+    assert not e.flags["line_unf"]
+    # releasing the force drives the idle level again
+    e.line.set_force(0)
+    run(e, 1)
+    assert e.pins_oe & (3 << 4) == 3 << 4 and e.pins_out >> 4 & 3 == 0b01
+
+
+def test_line_force_non_diff_uses_p_only():
+    e = eng([cfg_tx(NRZ_EN), cfg_force(1, 1, 0)], out_base=2)
+    run(e, 3)
+    assert e.pins_out >> 2 & 1 == 1 and e.pins_oe >> 2 & 3 == 1
+
+
+def test_line_force_inactive_without_tx_en_queues_on_enable():
+    e = eng([cfg_force(1, 1, 1), I(Op.SET, dst=SetDst.X, imm=0), cfg_tx(DIFF_EN)], out_base=0)
+    run(e, 2)
+    assert not e.snapshot()["force_pending"] and not e.snapshot()["force_active"]
+    assert e.pins_oe == 0
+    run(e, 1)  # tx enable: a standing force is queued fresh
+    s = e.snapshot()
+    assert s["force_active"] and e.pins_out & 3 == 3
+
+
+def test_line_force_release_resets_ones_and_nrzi_level():
+    cfg = CoderConfig(6, Enc.NRZI, diff=True, idle=1)
+    c = cfg.to_cfg() | NRZ_EN
+    # wire bits 0,1,1 leave the NRZI level at K with ones > 0; the force, once
+    # released, must leave the coder at the idle level with ones = 0
+    prog = [out_line(3), cfg_tx(c), cfg_force(1),
+            I(Op.JMP, cond=Cond.NOT_LTX_EMPTY, target=3), cfg_force(0)]
+    e = eng(prog, coder_tx=cfg)
+    e.osr, e.osr_cnt = 0b110, 0  # wire bits 0,1,1: level K, ones = 2 mid-packet
+    run(e, 3)
+    assert e.line.tx.level == 0 and e.line.tx.ones == 1
+    saw = False
+    for _ in range(10):
+        e.step(0, 0)
+        saw = saw or e.snapshot()["force_active"]
+        if saw and not e.snapshot()["force_active"]:
+            break
+    assert saw
+    t = e.snapshot()["tx_state"]
+    assert t[0] == 1 and t[1] == 0  # idle level (J), ones reset
+    assert e.pins_out & 3 == 0b01
+
+
+def test_ltx_empty_false_while_force_pending():
+    e = eng([cfg_tx(NRZ_EN)])
+    e.line.set_tx(NRZ_EN)
+    assert e.line.tx_empty()
+    e.line.set_force(1)
+    assert e.snapshot()["force_pending"] and not e.line.tx_empty()
+
+
+def test_rx_both_low_cond_diff():
+    cfg = CoderConfig(0, Enc.NRZ, diff=True, idle=1)
+    e = eng([cfg_rx(cfg.to_cfg() | NRZ_EN), I(Op.JMP, cond=Cond.RX_BOTH_LOW, target=5)],
+            coder_rx=cfg)
+    run(e, 1, pins=0b01)
+    run(e, 1, pins=0b00)  # slot sees p=0,n=0; the cond reads the pre-slot state
+    assert e.pc == 2 and e.rx_both_low
+
+
+# --- MATCH tests the newest bits (v1.1) -----------------------------------------
+def _match_run(wire_bits, shift_right, matchm, matchv, idle=0):
+    """RX NRZ, two IN LINE 8; pc==5 iff JMP MATCH taken (4 = trap for no match).
+    The RX idle level must differ from the first wire bit (idle slots are hunted)."""
+    prog = [cfg_rx(NRZ_EN | idle << 5), I(Op.IN, src=6, count=8), I(Op.IN, src=6, count=8),
+            I(Op.JMP, cond=Cond.MATCH, target=5),
+            I(Op.JMP, cond=Cond.ALWAYS, target=4), I(Op.JMP, cond=Cond.ALWAYS, target=5)]
+    e = eng(prog, in_shift_right=shift_right)
+    e.matchm, e.matchv = matchm, matchv
+    for b in wire_bits:  # the CFG tick already samples bit 0 (same-tick slot)
+        e.step(b, 0)
+    run(e, 6, pins=wire_bits[-1])
+    return e
+
+
+def _lsb(byte):
+    return [(byte >> k) & 1 for k in range(8)]
+
+
+def _msb(byte):
+    return [(byte >> (7 - k)) & 1 for k in range(8)]
+
+
+def test_match_usb_sync_then_pid_lsb_first_shift_right():
+    sync, pid = 0x80, 0xC3  # DATA0 PID byte: ~0x3 in the high nibble
+    wire = _lsb(sync) + _lsb(pid)
+    # newest byte (PID) lands in ISR[31:24]: no bit reversal needed
+    e = _match_run(wire, True, 0xFF00, pid << 8, idle=1)
+    assert e.isr >> 16 == pid << 8 | sync and e.pc == 5
+    e = _match_run(wire, True, 0xFFFF, pid << 8 | sync, idle=1)  # SYNC + PID together
+    assert e.pc == 5
+    e = _match_run(wire, True, 0xFF00, 0x6900, idle=1)  # a different PID
+    assert e.pc == 4
+
+
+def test_match_ethernet_sfd_lsb_first_shift_right():
+    wire = _lsb(0x55) + _lsb(0xD5)  # preamble byte then SFD, LSB-first on the wire
+    e = _match_run(wire, True, 0xFF00, 0xD500)
+    assert e.pc == 5 and e.isr >> 24 == 0xD5
+    e = _match_run(_lsb(0x55) + _lsb(0x55), True, 0xFF00, 0xD500)  # still preamble
+    assert e.pc == 4
+
+
+def test_match_shift_left_tests_low_half():
+    wire = _msb(0xA5) + _msb(0x7E)  # MSB-first protocol; newest byte in ISR[7:0]
+    e = _match_run(wire, False, 0x00FF, 0x007E)
+    assert e.isr & 0xFFFF == 0xA57E and e.pc == 5
+    e = _match_run(wire, False, 0xFFFF, 0xA57E)
+    assert e.pc == 5
+    e = _match_run(wire, False, 0x00FF, 0x00A5)
+    assert e.pc == 4

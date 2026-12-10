@@ -12,16 +12,17 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from .coder import CoderConfig
-from .crc import CRC5_USB, CRC16_USB, Crc, CrcConfig
+from .crc import INERT_CRC, Crc, CrcConfig
 from .divider import Divider
 from .engine_line import LinePort
 from .isa import (IMEM_DEPTH, CfgSel, Cond, CrcOp, InSrc, Instr, MovOp, MovReg,
-                  OutDst, SetDst, WaitSrc, check_reserved, decode)
+                  OutDst, SetDst, SetrDst, WaitSrc, check_reserved, decode)
 
 M32 = 0xFFFFFFFF
 FIFO_DEPTH = 4
 NPINS = 16
-TMR_MAX = 0x7FFF
+TMR_MAX = 0xFFFF
+MATCH_MASK = 0xFFFF
 
 
 class IllegalInstruction(Exception):
@@ -42,8 +43,8 @@ class EngineConfig:
     jmp_pin: int = 0
     coder_tx: CoderConfig = field(default_factory=CoderConfig)  # P6b
     coder_rx: CoderConfig = field(default_factory=CoderConfig)  # P6b
-    crc_a: CrcConfig = CRC16_USB
-    crc_b: CrcConfig = CRC5_USB
+    crc_a: CrcConfig = INERT_CRC  # inert: width 32, all-zero parameters
+    crc_b: CrcConfig = INERT_CRC
     autopush: bool = False
     autopull: bool = False
     push_thresh: int = 32
@@ -114,9 +115,9 @@ class Engine:
     # -- derived state ---------------------------------------------------
     ltx_cnt = property(lambda self: self.line.ltx_cnt)
     lrx_cnt = property(lambda self: self.line.lrx_cnt)
-    se0 = property(lambda self: self.line.se0)
+    rx_both_low = property(lambda self: self.line.both_low)
     line_tx_en = property(lambda self: self.line.tx_en)
-    force_se0 = property(lambda self: self.line.force_se0)
+    force_imm = property(lambda self: self.line.force_imm)
     line_rx_en = property(lambda self: self.line.rx_en)
     coder_tx_imm = property(lambda self: self.line.tx_imm)
     coder_rx_imm = property(lambda self: self.line.rx_imm)
@@ -145,7 +146,9 @@ class Engine:
 
     @property
     def pins_oe(self) -> int:
-        return self._oe | (self._smask if self._side_on else 0) | self._line_mask()
+        oe = self._oe | (self._smask if self._side_on else 0)
+        lm = self._line_mask()
+        return oe & ~lm if self.line.oe_released else oe | lm
 
     def snapshot(self) -> dict:
         return dict(
@@ -153,7 +156,7 @@ class Engine:
             isr_cnt=self.isr_cnt, osr_cnt=self.osr_cnt, tmr=self.tmr,
             pins_out=self.pins_out, pins_oe=self.pins_oe, stalled=self.stalled,
             delay_left=self.delay_left, ltx_cnt=self.ltx_cnt, lrx_cnt=self.lrx_cnt,
-            crc_reg=self.crc.raw, acc=self.divider.acc,
+            crc_reg_a=self._crcs[0].raw, crc_reg_b=self._crcs[1].raw, acc=self.divider.acc,
             tx_fifo=tuple(self.tx_fifo), rx_fifo=tuple(self.rx_fifo),
             flags=dict(self.flags),
             irq_set=self.irq_set, irq_clr=self.irq_clr,
@@ -162,7 +165,7 @@ class Engine:
             side_on=self._side_on, side_pins=self._side_pins,
             coder_tx_imm=self.coder_tx_imm, coder_rx_imm=self.coder_rx_imm,
             resync_imm=self.resync_imm, line_tx_en=self.line_tx_en,
-            force_se0=self.force_se0, line_rx_en=self.line_rx_en,
+            force_imm=self.force_imm, line_rx_en=self.line_rx_en,
             running=self.running, div_int=self.divider.int_part,
             div_frac=self.divider.frac, **self.line.state(),
         )
@@ -254,7 +257,9 @@ class Engine:
             t = y != 0
             self.y = (y - 1) & M32
         else:
-            m = (self.isr & self.matchm) == self.matchv
+            # newest bits: ISR[31:16] when shifting right, ISR[15:0] when left
+            win = self.isr >> 16 if self.cfg.in_shift_right else self.isr & MATCH_MASK
+            m = (win & self.matchm) == self.matchv
             t = {
                 Cond.ALWAYS: True, Cond.NOT_X: x == 0, Cond.NOT_Y: y == 0,
                 Cond.X_NE_Y: x != y,
@@ -264,7 +269,7 @@ class Engine:
                 Cond.ISRF: self.isr_cnt >= self.cfg.push_thresh,
                 Cond.MATCH: m, Cond.NOT_MATCH: not m,
                 Cond.CRC_OK: self.crc.ok(), Cond.NOT_CRC_OK: not self.crc.ok(),
-                Cond.SE0: self.se0, Cond.STUFF_ERR: self.flags["stuff_err"],
+                Cond.RX_BOTH_LOW: self.rx_both_low, Cond.STUFF_ERR: self.flags["stuff_err"],
                 Cond.TMR_Z: self.tmr == 0, Cond.IRQ_SET: irq != 0,
                 Cond.LTX_EMPTY: self.line.tx_empty(),
                 Cond.NOT_LTX_EMPTY: not self.line.tx_empty(),
@@ -446,14 +451,18 @@ class Engine:
             self._write_pins(imm, cfg.set_base, cfg.set_count, True)
         elif d == SetDst.X:
             self.x = imm
-        elif d == SetDst.Y:
+        else:
             self.y = imm
-        elif d == SetDst.TMR:
+        return self._next
+
+    def _op_setr(self, i: Instr, pins: int, irq: int):
+        d, imm = SetrDst(i.args["dst"]), i.args["imm"]
+        if d == SetrDst.TMR:
             self.tmr = imm & TMR_MAX
             self._tmr_written = True
-        elif d == SetDst.MATCHV:
+        elif d == SetrDst.MATCHV:
             self.matchv = imm
-        elif d == SetDst.MATCHM:
+        elif d == SetrDst.MATCHM:
             self.matchm = imm
         else:
             self.divider.set_int(imm)
@@ -466,11 +475,11 @@ class Engine:
         elif sel == CfgSel.CODER_RX:
             self.line.set_rx(imm)
         elif sel == CfgSel.CRC_CTL:
-            old = self.crc
-            self.crc_bank = imm & 1
-            self.crc.raw = old.raw & self.crc.mask
+            self.crc_bank = imm & 1  # select only; neither register is touched
         elif sel == CfgSel.RESYNC:
             self.resync_imm = imm
+        elif sel == CfgSel.LINE_FORCE:
+            self.line.set_force(imm)
         else:
             self.divider.set_frac(imm & 0xFF)
         return self._next

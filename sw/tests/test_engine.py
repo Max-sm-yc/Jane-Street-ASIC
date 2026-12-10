@@ -6,7 +6,7 @@ from polyglot.coder import CoderConfig, Enc
 from polyglot.crc import CRC5_USB, CRC16_USB
 from polyglot.engine import Engine, EngineConfig, IllegalInstruction
 from polyglot.isa import (CfgSel, Cond, CrcOp, Instr, MovOp, MovReg, Op,
-                          OutDst, SetDst, WaitSrc, decode, encode)
+                          OutDst, SetDst, SetrDst, WaitSrc, decode, encode)
 
 M32 = 0xFFFFFFFF
 
@@ -16,6 +16,8 @@ def I(opc, /, delay=0, side=0, **args):
 
 
 def eng(prog, **cfg):
+    cfg.setdefault("crc_a", CRC16_USB)
+    cfg.setdefault("crc_b", CRC5_USB)
     return Engine(EngineConfig(**cfg), prog)
 
 
@@ -33,14 +35,14 @@ def test_reset_defines_all_state():
     assert e.snapshot() == dict(
         pc=0, x=0, y=0, isr=0, osr=0, isr_cnt=0, osr_cnt=32, tmr=0,
         pins_out=0, pins_oe=0, stalled=False, delay_left=0, ltx_cnt=0,
-        lrx_cnt=0, crc_reg=CRC16_USB.init, acc=0, tx_fifo=(), rx_fifo=(),
+        lrx_cnt=0, crc_reg_a=CRC16_USB.init, crc_reg_b=CRC5_USB.init, acc=0, tx_fifo=(), rx_fifo=(),
         flags=dict(overflow=False, line_ovf=False, stuff_err=False,
                    line_err=False, line_unf=False),
         irq_set=0, irq_clr=0, matchv=0, matchm=0, crc_en=False, crc_bank=0,
         side_on=False, side_pins=0, coder_tx_imm=0, coder_rx_imm=0,
-        resync_imm=0, line_tx_en=False, force_se0=False, line_rx_en=False,
+        resync_imm=0, line_tx_en=False, force_imm=0, line_rx_en=False,
         running=True, div_int=1, div_frac=0, ltx_buf=(), lrx_buf=(),
-        tx_sent=False, line_out=(0, 0), se0_pending=False, se0_active=False, prev_in=0, rs_prev=0,
+        tx_sent=False, line_out=(0, 0), force_pending=False, force_active=False, prev_in=0, rs_prev=0,
         tx_state=(0, 0, 0, 0, 0), rx_state=(0, 0, 0, 0, 1, 0))
     # coder config from EngineConfig shows up in reset state
     e = eng([], coder_tx=CoderConfig(6, Enc.NRZI, diff=True, idle=1),
@@ -83,8 +85,8 @@ def test_jmp_all_conds():
     assert taken(Cond.TMR_Z)
     assert not taken(Cond.IRQ_SET) and taken(Cond.IRQ_SET, irq=4)
     assert taken(Cond.NOT_CRC_OK) and not taken(Cond.CRC_OK)
-    # stub conds: SE0/STUFF_ERR false, LTX_EMPTY true, LRX_AVAIL false
-    assert not taken(Cond.SE0) and not taken(Cond.STUFF_ERR)
+    # stub conds: RX_BOTH_LOW/STUFF_ERR false, LTX_EMPTY true, LRX_AVAIL false
+    assert not taken(Cond.RX_BOTH_LOW) and not taken(Cond.STUFF_ERR)
     assert taken(Cond.LTX_EMPTY) and not taken(Cond.LRX_AVAIL)
 
 
@@ -102,19 +104,59 @@ def test_x_dec_and_y_dec():
 
 
 def test_match_cond():
-    pre = [I(Op.SET, dst=SetDst.MATCHM, imm=0x00F0),
-           I(Op.SET, dst=SetDst.MATCHV, imm=0x0050)]
+    # shift-right ISR: newest bits are ISR[31:16]; MATCH tests those
+    pre = [I(Op.SETR, dst=SetrDst.MATCHM, imm=0x00F0),
+           I(Op.SETR, dst=SetrDst.MATCHV, imm=0x0050)]
 
-    def go(isr, cond):
-        e = eng([*pre, I(Op.JMP, cond=cond, target=9)])
+    def go(isr, cond, **cfg):
+        e = eng([*pre, I(Op.JMP, cond=cond, target=9)], **cfg)
         e.isr = isr
         run(e, 3)
         return e.pc == 9
 
-    assert go(0x1_8A5F, Cond.MATCH) is True  # (isr & 0xF0)=0x50; bits>14 untested
-    assert go(0x1_8A6F, Cond.MATCH) is False
-    assert go(0x1_8A6F, Cond.NOT_MATCH) is True
-    assert go(0x1_8A5F, Cond.NOT_MATCH) is False
+    assert go(0x005F_8A00, Cond.MATCH) is True  # (ISR[31:16] & 0xF0) = 0x50; low half untested
+    assert go(0x006F_8A50, Cond.MATCH) is False
+    assert go(0x006F_8A50, Cond.NOT_MATCH) is True
+    assert go(0x005F_8A50, Cond.NOT_MATCH) is False
+    # shift-left ISR: newest bits are ISR[15:0]; high half untested
+    assert go(0x1234_005F, Cond.MATCH, in_shift_right=False) is True
+    assert go(0x0050_006F, Cond.MATCH, in_shift_right=False) is False
+    assert go(0x0050_006F, Cond.NOT_MATCH, in_shift_right=False) is True
+
+
+def test_match_is_16_bit_wide():
+    e = eng([I(Op.SETR, dst=SetrDst.MATCHM, imm=0xFFFF),
+             I(Op.SETR, dst=SetrDst.MATCHV, imm=0x8001),
+             I(Op.JMP, cond=Cond.MATCH, target=9)])
+    e.isr = 0x8001_0000
+    run(e, 3)
+    assert e.matchm == 0xFFFF and e.matchv == 0x8001 and e.pc == 9
+
+
+def test_set_full_16_bit_imm_and_setr_bounds():
+    e = eng([I(Op.SET, dst=SetDst.X, imm=0xFFFF), I(Op.SET, dst=SetDst.Y, imm=0x8000),
+             I(Op.SETR, dst=SetrDst.TMR, imm=0xFFFF)])
+    run(e, 3)
+    assert (e.x, e.y, e.tmr) == (0xFFFF, 0x8000, 0xFFFF)
+    run(e, 1)
+    assert e.tmr == 0xFFFE  # TMR is 16 bits and counts down
+
+
+def test_baud_1200_at_60mhz_div_50000():
+    # 60 MHz / 1200 baud = 50000 clks per bit, set through SETR DIV
+    e = eng([I(Op.SETR, dst=SetrDst.DIV, imm=50000), I(Op.JMP, cond=Cond.ALWAYS, target=1)],
+            div_int=1)
+    run(e, 1)
+    assert e.divider.int_part == 50000 and e.divider.frac == 0
+    from polyglot.divider import Divider
+    d = Divider(e.divider.int_part, e.divider.frac)
+    clks = 50000 * 40
+    ticks = sum(d.step() for _ in range(clks))
+    assert ticks == 40 and abs(clks / ticks - 50000) / 50000 < 1e-4
+    # max period: 65535 + 255/256 is representable
+    e = eng([I(Op.CFG, sel=CfgSel.DIV_FRAC, imm=255), I(Op.SETR, dst=SetrDst.DIV, imm=0xFFFF)])
+    run(e, 4)  # period 511 while the fraction is set: one tick per 2 clks
+    assert e.divider.period == 0xFFFF * 256 + 255
 
 
 def test_set_and_pins():
@@ -404,7 +446,7 @@ def test_wait_pin_gpio_irq():
 
 
 def test_wait_timeout_branches_to_alt():
-    prog = [I(Op.SET, dst=SetDst.TMR, imm=3),
+    prog = [I(Op.SETR, dst=SetrDst.TMR, imm=3),
             I(Op.WAIT, pol=1, src=WaitSrc.PIN, idx=0, timeout_en=1, alt=50, delay=2),
             ]
     e = eng(prog)
@@ -432,8 +474,8 @@ def test_wait_timeout_branches_to_alt():
 
 
 def test_tmr_decrement_saturates_and_set_wins():
-    e = eng([I(Op.SET, dst=SetDst.TMR, imm=2), I(Op.SET, dst=SetDst.X, imm=0),
-             I(Op.SET, dst=SetDst.TMR, imm=0x7FFF), I(Op.JMP, cond=Cond.TMR_Z, target=0)])
+    e = eng([I(Op.SETR, dst=SetrDst.TMR, imm=2), I(Op.SET, dst=SetDst.X, imm=0),
+             I(Op.SETR, dst=SetrDst.TMR, imm=0x7FFF), I(Op.JMP, cond=Cond.TMR_Z, target=0)])
     run(e, 1)
     assert e.tmr == 2  # SET wins
     run(e, 1)
@@ -442,7 +484,7 @@ def test_tmr_decrement_saturates_and_set_wins():
     assert e.tmr == 0x7FFF  # SET wins again
     run(e, 1)
     assert e.tmr == 0x7FFE
-    e = eng([I(Op.SET, dst=SetDst.TMR, imm=1, delay=5)])
+    e = eng([I(Op.SETR, dst=SetrDst.TMR, imm=1, delay=5)])
     run(e, 3)
     assert e.tmr == 0
     run(e, 2)
@@ -472,20 +514,23 @@ def test_irq_set_clr_wait():
 
 
 def test_cfg_ops():
-    tx = 1 | 3 << 6 | 1 << 11 | 1 << 12
+    tx = 1 | 3 << 6 | 1 << 11
     e = eng([I(Op.CFG, sel=CfgSel.CODER_TX, imm=tx),
              I(Op.CFG, sel=CfgSel.CODER_RX, imm=2 | 1 << 11),
              I(Op.CFG, sel=CfgSel.RESYNC, imm=0x13),
+             I(Op.CFG, sel=CfgSel.LINE_FORCE, imm=0b1011),
              I(Op.CFG, sel=CfgSel.DIV_FRAC, imm=0x80),
-             I(Op.SET, dst=SetDst.DIV, imm=1)])
+             I(Op.SETR, dst=SetrDst.DIV, imm=1)])
     e.flags["stuff_err"] = True
     run(e, 1)
-    assert e.coder_tx_imm == 1 | 3 << 6 and e.line_tx_en and e.force_se0
+    assert e.coder_tx_imm == 1 | 3 << 6 and e.line_tx_en and not e.snapshot()["force_pending"]
     run(e, 3)
     assert e.coder_rx_imm == 2 and e.line_rx_en and not e.flags["stuff_err"]
     assert e.resync_imm == 0x13
-    assert e.divider.frac == 0x80
+    assert e.snapshot()["force_imm"] == 0b1011
     run(e, 1)
+    assert e.divider.frac == 0x80
+    run(e, 2)  # period 1.5 clks: the SETR needs up to two clks
     assert e.divider.int_part == 1
 
 
@@ -498,12 +543,34 @@ def test_crc_ops_and_bank_select():
     run(e, 1)
     assert not e.crc_en
     e._crcs[0].raw = 0x1234
+    e._crcs[1].raw = 0x15
+    run(e, 1)  # bank switch touches neither register
+    s = e.snapshot()
+    assert e.crc_bank == 1 and s["crc_reg_a"] == 0x1234 and s["crc_reg_b"] == 0x15
+    run(e, 1)  # RESET acts on the active bank only
+    s = e.snapshot()
+    assert s["crc_reg_a"] == 0x1234 and s["crc_reg_b"] == CRC5_USB.init
     run(e, 1)
-    assert e.crc_bank == 1 and e.snapshot()["crc_reg"] == 0x1234 & 0x1F  # no reset
-    run(e, 1)
-    assert e.snapshot()["crc_reg"] == CRC5_USB.init
-    run(e, 1)
-    assert e.crc_bank == 0 and e.snapshot()["crc_reg"] == CRC5_USB.init
+    s = e.snapshot()
+    assert e.crc_bank == 0 and s["crc_reg_a"] == 0x1234 and s["crc_reg_b"] == CRC5_USB.init
+
+
+def test_crc_banks_are_independent_and_lossless():
+    # 16-bit bank A keeps all bits across a trip through narrow bank B
+    e = eng([I(Op.CFG, sel=CfgSel.CRC_CTL, imm=1), I(Op.CFG, sel=CfgSel.CRC_CTL, imm=0)])
+    e._crcs[0].raw = 0xBEEF
+    run(e, 2)
+    assert e.snapshot()["crc_reg_a"] == 0xBEEF and e.crc.raw == 0xBEEF
+
+
+def test_default_crc_banks_inert():
+    e = Engine(EngineConfig(), [])
+    s = e.snapshot()
+    assert s["crc_reg_a"] == 0 and s["crc_reg_b"] == 0
+    for b in (e.cfg.crc_a, e.cfg.crc_b):
+        assert (b.width, b.poly, b.init, b.xorout, b.residue, b.refin, b.refout) == \
+            (32, 0, 0, 0, 0, False, False)
+    assert e.crc.ok()  # residue 0 == raw 0
 
 
 def test_crc_ok_cond_uses_residue():
@@ -527,7 +594,9 @@ def test_illegal_instruction():
         (Op.WAIT, dict(src=WaitSrc.IRQ, idx=8)),
         (Op.MOV, dict(op=3)),
         (Op.IRQ, dict(clr=1, wait=1)),
-        (Op.CFG, dict(sel=5)),
+        (Op.CFG, dict(sel=6)),
+        (Op.CFG, dict(sel=CfgSel.LINE_FORCE, imm=0x10)),
+        (Op.CFG, dict(sel=CfgSel.CODER_TX, imm=1 << 12)),
         (Op.CFG, dict(sel=CfgSel.CODER_TX, imm=5)),
         (Op.CFG, dict(sel=CfgSel.CRC_CTL, imm=2)),
         (Op.CFG, dict(sel=CfgSel.CODER_RX, imm=1 << 12)),
@@ -543,7 +612,7 @@ def test_illegal_instruction():
         e = Engine(EngineConfig(), [w])
         with pytest.raises(IllegalInstruction):
             run(e, 1)
-    e = Engine(EngineConfig(), [31 << 27])  # op > 15
+    e = Engine(EngineConfig(), [31 << 27])  # op > 16
     with pytest.raises(IllegalInstruction):
         run(e, 1)
 
@@ -605,7 +674,7 @@ def test_timing_1_plus_delay():
 
 
 def test_set_div_zero_ticks_every_clk():
-    e = eng([I(Op.SET, dst=SetDst.DIV, imm=0)] + [setx(i) for i in range(1, 6)],
+    e = eng([I(Op.SETR, dst=SetrDst.DIV, imm=0)] + [setx(i) for i in range(1, 6)],
             div_int=3)
     for _ in range(3):
         e.step(0, 0)

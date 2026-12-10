@@ -60,9 +60,11 @@ def test_setters_isa_widths():
     assert d.period == 520 * 256 + 255
     d.set_frac(213)
     assert d.period == 520 * 256 + 213
-    d.set_int(0x7FFF)
+    d.set_int(0xFFFF)
+    d.set_frac(255)
+    assert d.period == 0xFFFF * 256 + 255
     with pytest.raises(ValueError):
-        d.set_int(0x8000)
+        d.set_int(0x10000)
     with pytest.raises(ValueError):
         d.set_frac(0x100)
 
