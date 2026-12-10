@@ -46,6 +46,7 @@ Golden model raises IllegalInstruction; hardware behavior undefined; the assembl
 
 ## Instructions
 
+<!-- gen:begin -->
 | Op | Value | Operand fields (width) |
 |---|---|---|
 | JMP | 0 | cond(5) target(9) |
@@ -65,6 +66,68 @@ Golden model raises IllegalInstruction; hardware behavior undefined; the assembl
 | OR | 14 | dst(1) use_reg(1) imm(16) |
 | XOR | 15 | dst(1) use_reg(1) imm(16) |
 | SETR | 16 | dst(2) imm(16) |
+
+Bit positions in the 32-bit word (generated; operand fields are left-justified in bits 17:0, the op is bits 31:27, delay 26:22, side 21:18):
+
+| Op | Field | Bits |
+|---|---|---|
+| JMP | cond | 17:13 |
+| JMP | target | 12:4 |
+| WAIT | pol | 17:17 |
+| WAIT | src | 16:15 |
+| WAIT | idx | 14:10 |
+| WAIT | timeout_en | 9:9 |
+| WAIT | alt | 8:0 |
+| IN | src | 17:15 |
+| IN | count | 14:10 |
+| OUT | dst | 17:15 |
+| OUT | count | 14:10 |
+| PUSHPULL | dir | 17:17 |
+| PUSHPULL | if_fullempty | 16:16 |
+| PUSHPULL | block | 15:15 |
+| MOV | dst | 17:15 |
+| MOV | op | 14:13 |
+| MOV | src | 12:10 |
+| IRQ | clr | 17:17 |
+| IRQ | wait | 16:16 |
+| IRQ | idx | 15:13 |
+| SET | dst | 17:16 |
+| SET | imm | 15:0 |
+| CFG | sel | 17:14 |
+| CFG | imm | 13:0 |
+| CRC | op | 17:16 |
+| JTAB | base | 17:9 |
+| JTAB | lo | 8:4 |
+| JTAB | width | 3:1 |
+| ADD | dst | 17:17 |
+| ADD | use_reg | 16:16 |
+| ADD | imm | 15:0 |
+| SUB | dst | 17:17 |
+| SUB | use_reg | 16:16 |
+| SUB | imm | 15:0 |
+| AND | dst | 17:17 |
+| AND | use_reg | 16:16 |
+| AND | imm | 15:0 |
+| OR | dst | 17:17 |
+| OR | use_reg | 16:16 |
+| OR | imm | 15:0 |
+| XOR | dst | 17:17 |
+| XOR | use_reg | 16:16 |
+| XOR | imm | 15:0 |
+| SETR | dst | 17:16 |
+| SETR | imm | 15:0 |
+
+Defined `imm` bits per CFG `sel` (generated):
+
+| sel | Name | imm mask |
+|---|---|---|
+| 0 | CODER_TX | `0x0FFF` |
+| 1 | CODER_RX | `0x0FFF` |
+| 2 | CRC_CTL | `0x0001` |
+| 3 | RESYNC | `0x001F` |
+| 4 | DIV_FRAC | `0x00FF` |
+| 5 | LINE_FORCE | `0x000F` |
+<!-- gen:end -->
 
 ### JMP
 If `cond` holds, `pc = target`; else `pc += 1`. Cond side effects (X_DEC, Y_DEC) happen whether or not the jump is taken.

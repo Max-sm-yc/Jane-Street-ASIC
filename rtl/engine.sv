@@ -1,0 +1,111 @@
+// Mirrors: sw/polyglot/engine.py class Engine (step(pins_in, irq), snapshot()) with engine_ops.py and
+// engine_line.py (LINE port, coders), per docs/isa.md "Engine model". One bit-engine: fetch, ALU/shifter, ISR/OSR,
+// X/Y, TMR/MATCH, two FIFOs, two CRC banks, divider, line coder. `imem_*` is the SRAM macro read port,
+// `cfg_*` the local register bus (the engine owns a local readback mux selected by cfg_addr[7:0]; the chip
+// does the N:1 select), `dm_*` the DMEM TDM request port, `host_*` the host control and FIFO ops.
+// Shell: ports final for the vertical slice, logic arrives in R3/R4.
+module engine #(
+    parameter int FIFO_DEPTH = 4
+) (
+    input  logic                    clk,
+    input  logic                    clear,
+    // pins (already synchronized by the chip)
+    input  logic [15:0]             pins_in,
+    output logic [15:0]             pins_out,
+    output logic [15:0]             pins_oe,
+    // shared IRQ flags
+    input  logic [7:0]              irq_in,
+    output logic [7:0]              irq_set,
+    output logic [7:0]              irq_clr,
+    // IMEM read port
+    output logic [isa_pkg::ISA_IMEM_AW-1:0]  imem_addr,
+    input  logic [31:0]             imem_q,
+    // local register bus
+    input  logic                    cfg_we,
+    input  logic [7:0]              cfg_addr,
+    input  logic [31:0]             cfg_wdata,
+    output logic [31:0]             cfg_rdata,
+    output logic                    cfg_err,
+    // host control (applied at the end of the clk)
+    input  logic                    host_run,
+    input  logic                    host_halt,
+    input  logic                    host_step,
+    input  logic                    host_restart,
+    input  logic                    host_exec_valid,
+    input  logic [31:0]             host_exec_word,
+    input  logic                    host_tx_push,
+    input  logic [31:0]             host_tx_din,
+    input  logic                    host_rx_pop,
+    output logic [31:0]             host_rx_dout,
+    output logic                    host_rx_empty,
+    output logic                    host_tx_full,
+    output logic                    running,
+    output logic                    exec_pending,
+    output logic                    ovf_flag,
+    // DMEM TDM port
+    output logic                    dm_req,
+    output logic                    dm_we,
+    output logic [8:0]              dm_addr,
+    output logic [31:0]             dm_wdata,
+    input  logic                    dm_gnt,
+    input  logic [31:0]             dm_rdata,
+    input  logic                    dm_rvalid
+);
+  logic [isa_pkg::ISA_IMEM_AW-1:0] f_pc;
+  logic [31:0]            f_instr;
+  logic                   tick;
+  logic [23:0]            div_acc;
+  logic [31:0]            crc_a, crc_a_res, crc_a_cfg, crc_b, crc_b_res, crc_b_cfg;
+  logic                   crc_a_ok, crc_b_ok;
+  logic [31:0]            txf_dout, rxf_dout;
+  logic                   txf_empty, txf_full, rxf_empty, rxf_full;
+  logic [$clog2(FIFO_DEPTH+1)-1:0] txf_count, rxf_count;
+
+  fetch u_fetch (
+      .clk(clk), .clear(clear), .run(1'b0), .restart(1'b0), .advance(1'b0), .pc_load(1'b0),
+      .pc_load_val('0), .wrap_en(1'b0), .wrap_bottom('0), .wrap_top('0), .exec_valid(1'b0),
+      .exec_word('0), .imem_q(imem_q), .imem_addr(imem_addr), .pc(f_pc), .instr(f_instr));
+
+  divider u_div (
+      .clk(clk), .clear(clear), .run(1'b0), .div_int('0), .div_frac('0), .resync_edge(1'b0),
+      .tick(tick), .acc(div_acc));
+
+  crc_bank u_crc_a (
+      .clk(clk), .clear(clear), .cfg_we(1'b0), .cfg_sel('0), .cfg_wdata('0), .step(1'b0),
+      .bit_in(1'b0), .load_init(1'b0), .crc(crc_a), .ok(crc_a_ok), .result(crc_a_res),
+      .cfg_rdata(crc_a_cfg));
+  crc_bank u_crc_b (
+      .clk(clk), .clear(clear), .cfg_we(1'b0), .cfg_sel('0), .cfg_wdata('0), .step(1'b0),
+      .bit_in(1'b0), .load_init(1'b0), .crc(crc_b), .ok(crc_b_ok), .result(crc_b_res),
+      .cfg_rdata(crc_b_cfg));
+
+  fifo #(.WIDTH(32), .DEPTH(FIFO_DEPTH)) u_txf (
+      .clk(clk), .clear(clear), .push(1'b0), .din('0), .pop(1'b0), .dout(txf_dout),
+      .empty(txf_empty), .full(txf_full), .count(txf_count));
+  fifo #(.WIDTH(32), .DEPTH(FIFO_DEPTH)) u_rxf (
+      .clk(clk), .clear(clear), .push(1'b0), .din('0), .pop(1'b0), .dout(rxf_dout),
+      .empty(rxf_empty), .full(rxf_full), .count(rxf_count));
+
+  assign pins_out      = '0;
+  assign pins_oe       = '0;
+  assign irq_set       = '0;
+  assign irq_clr       = '0;
+  assign cfg_rdata     = '0;
+  assign cfg_err       = 1'b0;
+  assign host_rx_dout  = '0;
+  assign host_rx_empty = 1'b1;
+  assign host_tx_full  = 1'b0;
+  assign running       = 1'b0;
+  assign exec_pending  = 1'b0;
+  assign ovf_flag      = 1'b0;
+  assign dm_req        = 1'b0;
+  assign dm_we         = 1'b0;
+  assign dm_addr       = '0;
+  assign dm_wdata      = '0;
+  wire unused_ok = &{1'b0, pins_in, irq_in, cfg_we, cfg_addr, cfg_wdata, host_run, host_halt,
+                     host_step, host_restart, host_exec_valid, host_exec_word, host_tx_push,
+                     host_tx_din, host_rx_pop, dm_gnt, dm_rdata, dm_rvalid, f_pc, f_instr, tick,
+                     div_acc, crc_a, crc_a_res, crc_a_cfg, crc_b, crc_b_res, crc_b_cfg, crc_a_ok,
+                     crc_b_ok, txf_dout, rxf_dout, txf_empty, txf_full, rxf_empty, rxf_full,
+                     txf_count, rxf_count};
+endmodule

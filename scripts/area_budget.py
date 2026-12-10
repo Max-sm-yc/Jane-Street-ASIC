@@ -31,7 +31,7 @@ def load(path: str) -> dict[str, dict]:
     mods = json.load(open(path))["modules"]
     info: dict[str, dict] = {}
     for raw, m in mods.items():
-        info[base_name(raw)] = {"area": float(m["area"]), "cells": int(m["num_cells"]),
+        info[base_name(raw)] = {"area": float(m.get("area", 0)), "cells": int(m.get("num_cells", 0)),
                                 "by_type": m.get("num_cells_by_type", {})}
     for i in info.values():
         # submodule instances appear in num_cells_by_type under the module's own name

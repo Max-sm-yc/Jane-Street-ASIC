@@ -1,53 +1,36 @@
 name: hw
 on: [push, workflow_dispatch]
 jobs:
-  hw:
+  rtl:
     runs-on: ubuntu-24.04
+    env:
+      PDK_ROOT: ${{ github.workspace }}/pdk
+      PDK_HASH: e73adb4045731ddec21634146d536380057f6a26
     steps:
       - uses: actions/checkout@v6
-      - uses: ocaml/setup-ocaml@v3
+      - uses: actions/setup-python@v5
         with:
-          ocaml-compiler: "5.2"
-      - name: Install deps
+          python-version: "3.12"
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+      - name: Install python deps
+        run: pip install -e "sw[dev]" ciel
+      - name: Generated files are fresh (isa_pkg.sv, docs/isa.md tables)
         run: |
-          opam install -y dune hardcaml ppx_jane ppx_expect 2>&1 | tail -n 30
-          opam list --installed hardcaml dune ocaml
-      - name: Build, test, generate
-        id: run
-        shell: bash
+          cd sw && python -m polyglot.gen_hw && cd ..
+          git diff --exit-code -- rtl/isa_pkg.sv docs/isa.md
+      - name: Generator and budget-script tests
+        run: cd sw && python -m pytest -q tests/test_gen_hw.py tests/test_area_budget.py
+      - name: Verilator lint (-Wall)
         run: |
-          mkdir -p /tmp/hwlog
-          cd hw
-          rc=0
-          opam exec -- dune build 2>&1 | tee /tmp/hwlog/build.log; [ ${PIPESTATUS[0]} -eq 0 ] || rc=1
-          if [ $rc -eq 0 ]; then
-            opam exec -- dune test 2>&1 | tee /tmp/hwlog/test.log; [ ${PIPESTATUS[0]} -eq 0 ] || rc=1
-            opam exec -- dune exec bin/gen.exe > /tmp/polyglot_core.v 2> /tmp/hwlog/gen.log || rc=1
-            if [ -s /tmp/polyglot_core.v ]; then
-              diff -u /tmp/polyglot_core.v ../src/polyglot_core.v > /tmp/hwlog/diff.log 2>&1 || rc=1
-            fi
-          fi
-          if [ $rc -ne 0 ]; then
-            { opam list --installed hardcaml; grep -n "val create\|val output" $(opam var lib)/hardcaml/instantiation.mli; } > /tmp/hwlog/api.log 2>&1 || true
-          fi
-          echo "rc=$rc" >> "$GITHUB_OUTPUT"
-      - name: Surface logs as annotations
-        if: always()
-        shell: bash
+          verilator --version
+          verilator --lint-only -Wall --top-module polyglot_top rtl/isa_pkg.sv $(ls rtl/*.sv | grep -v isa_pkg)
+      - name: Fetch IHP sg13cmos5l PDK (pinned like the precheck)
         run: |
-          enc() { sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}' | tail -c 3800; }
-          for f in build test gen api; do
-            [ -s /tmp/hwlog/$f.log ] && echo "::error title=hw $f::$(tail -n 60 /tmp/hwlog/$f.log | enc)"
-          done
-          if [ -s /tmp/hwlog/diff.log ]; then
-            echo "::error title=hw diff::$(head -n 40 /tmp/hwlog/diff.log | enc)"
-            sha256sum /tmp/polyglot_core.v > /tmp/sha.txt
-            echo "::notice title=pc_v sha::$(cat /tmp/sha.txt) bytes=$(wc -c < /tmp/polyglot_core.v)"
-            gzip -9 -c /tmp/polyglot_core.v | base64 -w0 | fold -w 3500 > /tmp/chunks.txt
-            n=$(grep -c '' /tmp/chunks.txt); i=0
-            while read -r line || [ -n "$line" ]; do i=$((i+1)); echo "::notice title=pc_v $i/$n::$line"; done < /tmp/chunks.txt
-          fi
-          true
-      - name: Fail if hw step failed
-        if: always() && steps.run.outputs.rc != '0'
-        run: exit 1
+          ciel enable --pdk-family ihp-sg13 --pdk-root "$PDK_ROOT" "$PDK_HASH"
+          ls "$PDK_ROOT/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lib" | head -3
+      - name: Yosys read + synth smoke, hierarchical stat
+        run: |
+          yosys -V
+          scripts/rtl_synth.sh "$RUNNER_TEMP/rtl_stat.json"
+      - name: Area budget (engine <=130k at N=2, shared <=60k; empty shells skipped)
+        run: python3 scripts/area_budget.py "$RUNNER_TEMP/rtl_stat.json" --n 2
