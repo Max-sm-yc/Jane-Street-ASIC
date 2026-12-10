@@ -79,7 +79,7 @@ class Engine(EngineOps):
         self.cfg = cfg
         self.imem = list(imem) + [0] * (IMEM_DEPTH - len(imem))
         self.running = running
-        self._crcs = (Crc(cfg.crc_a), Crc(cfg.crc_b))
+        self._crcs = [Crc(cfg.crc_a), Crc(cfg.crc_b)]
         self.reset()
 
     def reset(self) -> None:
@@ -101,9 +101,7 @@ class Engine(EngineOps):
         self._out = self._oe = 0
         self._side_on = False
         self._side_pins = 0
-        self._smask = 0
-        for k in range(c.side_count):
-            self._smask |= 1 << ((c.side_base + k) % NPINS)
+        self._calc_smask()
         self.divider = Divider(c.div_int, c.div_frac)
         self.crc_bank = 0
         for crc in self._crcs:
@@ -113,6 +111,37 @@ class Engine(EngineOps):
         self.flags = self.line.flags
         self.flags["overflow"] = False
         self.resync_imm = c.resync
+
+    def _calc_smask(self) -> None:
+        c = self.cfg
+        self._smask = 0
+        for k in range(c.side_count):
+            self._smask |= 1 << ((c.side_base + k) % NPINS)
+
+    def reconfigure(self, cfg: EngineConfig) -> None:
+        """Host config write (engine halted): install ``cfg`` and reload the live
+        state derived from the fields that changed. Divider: new period, acc 0.
+        A CRC bank: register back to its init. Coder/resync: the LINE port is
+        rebuilt (buffers, coder state, force, tx/rx enables reset; the flags are
+        kept). Everything else (pc, x, y, ISR/OSR, FIFOs, pins) is untouched."""
+        old, self.cfg = self.cfg, cfg
+        if (cfg.div_int, cfg.div_frac) != (old.div_int, old.div_frac):
+            self.divider = Divider(cfg.div_int, cfg.div_frac)
+        if (cfg.side_base, cfg.side_count) != (old.side_base, old.side_count):
+            self._calc_smask()
+        for k, (new, was) in enumerate(((cfg.crc_a, old.crc_a), (cfg.crc_b, old.crc_b))):
+            if new != was:
+                self._crcs[k] = Crc(new)
+        if (cfg.coder_tx, cfg.coder_rx, cfg.resync) != (old.coder_tx, old.coder_rx, old.resync):
+            flags = dict(self.line.flags)
+            rs_prev, prev_in = self.line.rs_prev, self.line.prev_in
+            self.line = LinePort(cfg.coder_tx.to_cfg(), cfg.coder_rx.to_cfg())
+            self.line.flags.update(flags)
+            self.line.rs_prev, self.line.prev_in = rs_prev, prev_in
+            self.flags = self.line.flags
+            self.resync_imm = cfg.resync
+
+    exec_pending = property(lambda self: self._exec_word is not None)
 
     # -- derived state ---------------------------------------------------
     ltx_cnt = property(lambda self: self.line.ltx_cnt)

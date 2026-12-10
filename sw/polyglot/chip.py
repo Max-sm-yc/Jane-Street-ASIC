@@ -15,10 +15,13 @@ from __future__ import annotations
 
 from .dmem import DMEM_WORDS, Dmem
 from .engine import Engine, EngineConfig
+from .regmap import Regmap
+from .spi_target import SpiTarget
 from .isa import IMEM_DEPTH
 
 MAX_ENGINES = 4
 F_CLK_DEFAULT = 60_000_000
+M32 = 0xFFFFFFFF
 _P_IN_ONLY = 0x1F00   # P8-P12 = ui_in[0..4]: output writes ignored
 _P_OUT_ONLY = 0xE000  # P13-P15 = uo_out[3..5]: reads return the driven value
 
@@ -41,6 +44,7 @@ class Chip:
         imems += [[] for _ in range(n_engines - len(imems))]
         self.engines = [Engine(c, m, running=False) for c, m in zip(cfgs, imems)]
         self.irq_out_mask = 0  # host register
+        self.regmap = Regmap(self)
         self.reset_state()
 
     def reset_state(self) -> None:
@@ -60,6 +64,7 @@ class Chip:
         self._q_cfg: list[tuple] = []
         self.dmem = Dmem(self, self.dmem_words)
         self._ctrl = [0, 0, 0, 0]  # run, halt, step, restart (OR-accumulated)
+        self.spi = SpiTarget(self)
         self._val, self._oe = self._merge()
 
     # -- pins ------------------------------------------------------------
@@ -79,9 +84,10 @@ class Chip:
 
     @property
     def uo_out(self) -> int:
-        # uo_out[7] MISO = 0 (SPI idle, P7c), [6] IRQ_OUT, [5:3] = P15..P13
+        # [7] MISO (SPI register, 0 outside a read), [6] IRQ_OUT, [5:3] = P15..P13
         # (value of the winning driver, 0 when undriven), [2:0] reserved = 0
-        return ((self._val & self._oe) >> 13 & 7) << 3 | self.irq_out << 6
+        return (((self._val & self._oe) >> 13 & 7) << 3 | self.irq_out << 6
+                | self.spi.miso << 7)
 
     @property
     def uio_out(self) -> int:
@@ -95,6 +101,9 @@ class Chip:
     def step(self, ui_in: int = 0, uio_in: int = 0) -> tuple[int, int, int]:
         ui_in &= 0xFF
         uio_in &= 0xFF
+        # SPI target: synced SCK/CS_n/MOSI (stage 2), state as of the previous clk
+        s2 = self._sync_ui[1]
+        self.spi.step(s2 >> 7 & 1, s2 >> 6 & 1, s2 >> 5 & 1)
         # engines see the stage-2 sync flops (2-clk input latency) and, for
         # the output-only pins, the value driven during the previous clk
         pins = ((self._sync_uio[1] & 0xFF)
@@ -132,15 +141,36 @@ class Chip:
             else:
                 e.imem[addr % IMEM_DEPTH] = word & 0xFFFFFFFF
         for cfg in self._q_cfg:
-            if self.engines[cfg[1]].running:  # config only while halted
+            if cfg[0] == "reg":     # register write (SPI WRITE_REG): rules in regmap
+                self.regmap.write(cfg[1], cfg[2])
+            elif self.engines[cfg[1]].running:  # config only while halted
                 self.wr_err = True
             elif cfg[0] == "ring":
                 self.dmem.set_ring(*cfg[1:])
             else:
                 self.dmem.rx_dest[cfg[1]] = cfg[2]
         for op, engine, word in self._q_fifo:
-            e = self.engines[engine]
-            if op == "push":
+            e = self.engines[engine] if op not in ("drd", "dwr") else None
+            if op in ("drd", "dwr"):      # SPI READ_DMEM / WRITE_DMEM (engine = addr)
+                req = ("drd", engine) if op == "drd" else ("dwr", engine, word & M32)
+                if not self.dmem.enqueue(req):
+                    self.hostq_ovf = True
+            elif op == "commit":          # SPI RX_POP: consume the peeked head word
+                if self.dmem.rx[engine].enabled:
+                    self.dmem.commit_rx(engine)
+                elif e.rx_fifo:
+                    e.rx_fifo.popleft()
+            elif op == "peek":            # SPI RX_POP: read head (+word) without consuming
+                if self.dmem.rx[engine].enabled:
+                    if not self.dmem.enqueue(("peek", engine, word)):
+                        self.hostq_ovf = True
+                elif not self.dmem.rq_room():
+                    self.hostq_ovf = True
+                elif word < len(e.rx_fifo):
+                    self.dmem.rq_push(e.rx_fifo[word])
+                else:
+                    self.dmem.rq_push(0, False)
+            elif op == "push":
                 if self.dmem.tx[engine].enabled:  # served in the host slot
                     if not self.dmem.enqueue(("push", engine, word & 0xFFFFFFFF)):
                         self.host_ovf[engine] = True
@@ -156,7 +186,7 @@ class Chip:
             elif not self.dmem.rq_room():
                 self.hostq_ovf = True  # word stays in the FIFO
             else:
-                self.dmem.rq.append(e.rx_fifo.popleft())
+                self.dmem.rq_push(e.rx_fifo.popleft())
         for engine, word in self._q_exec:
             if not self.engines[engine].inject(word):
                 self.wr_err = True
@@ -215,6 +245,35 @@ class Chip:
         ring mode keeps the request waiting."""
         self._q_fifo.append(("pop", engine, 0))
 
+    # -- SPI host-bus ops (same queue and apply order as the helpers above) ----------
+    def host_reg_write(self, addr: int, val: int) -> None:
+        self._q_cfg.append(("reg", addr, val))
+
+    def host_peek(self, engine: int, off: int) -> None:
+        self._q_fifo.append(("peek", engine, off))
+
+    def host_commit(self, engine: int) -> None:
+        self._q_fifo.append(("commit", engine, 0))
+
+    def dmem_read(self, addr: int) -> None:
+        self._q_fifo.append(("drd", addr, 0))
+
+    def dmem_write(self, addr: int, word: int) -> None:
+        self._q_fifo.append(("dwr", addr, word))
+
+    def clear_err(self, mask: int) -> None:
+        """W1C of the ERR_FLAGS bits (STATUS bit positions)."""
+        from . import regmap as r
+        if mask >> r.ST_WR_ERR & 1:
+            self.wr_err = False
+        if mask >> r.ST_HOSTQ_OVF & 1:
+            self.hostq_ovf = False
+        for k in range(self.n):
+            if mask >> (r.ST_HOST_OVF + k) & 1:
+                self.host_ovf[k] = False
+            if mask >> (r.ST_HOST_UNF + k) & 1:
+                self.host_unf[k] = False
+
     def host_read_result(self) -> int | None:
         """Drain one word from the host read-result queue now (a register read:
         takes effect immediately). None if empty."""
@@ -229,5 +288,6 @@ class Chip:
             running=sum(1 << k for k, e in enumerate(self.engines) if e.running),
             sync_ui=tuple(self._sync_ui), sync_uio=tuple(self._sync_uio),
             engines=[e.snapshot() for e in self.engines],
+            irq_out_mask=self.irq_out_mask, spi=self.spi.snapshot(),
             **self.dmem.snapshot(),
         )

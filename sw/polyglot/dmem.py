@@ -59,7 +59,9 @@ class Dmem:
         self.wr: tuple[int, int] | None = None       # (addr, data) written this clk
         self.whash = 0                                # CRC32 chain over all writes
         self.host_pend: int | None = None            # host read data, lands next clk
+        self.host_pend_ok = True                     # False: no valid data (empty/out of range)
         self.rq: deque[int] = deque()                # host read-result queue
+        self.rqok: deque[bool] = deque()             # parallel valid flags
 
     # -- configuration (applied as host ops by the chip) ----------------------
     def check_ring(self, engine: int, kind: str, base: int, size: int) -> None:
@@ -119,7 +121,29 @@ class Dmem:
         return len(self.rq) + (self.host_pend is not None) < HOSTRQ_DEPTH
 
     def host_result(self) -> int | None:
-        return self.rq.popleft() if self.rq else None
+        if not self.rq:
+            return None
+        self.rqok.popleft()
+        return self.rq.popleft()
+
+    def host_result_ok(self) -> tuple[int, bool] | None:
+        """Drain one (word, valid) pair. valid is False for a peek of an empty
+        source or a read outside DMEM (word 0)."""
+        ok = self.rqok[0] if self.rq else True
+        w = self.host_result()
+        return None if w is None else (w, ok)
+
+    def rq_push(self, word: int, ok: bool = True) -> None:
+        self.rq.append(word)
+        self.rqok.append(ok)
+
+    def commit_rx(self, e: int) -> None:
+        """Host RX commit (ring mode): consume the head word without a DMEM
+        access (pointer update only). No-op on an empty ring."""
+        r = self.rx[e]
+        if r.count:
+            r.head = (r.head + 1) % r.size
+            r.count -= 1
 
     def enqueue(self, req: tuple) -> bool:
         if len(self.hostq) >= HOSTQ_DEPTH:
@@ -131,8 +155,9 @@ class Dmem:
     def serve(self, cycle: int) -> None:
         self.wr = None
         if self.host_pend is not None:  # host read data register lands
-            self.rq.append(self.host_pend)
+            self.rq_push(self.host_pend, self.host_pend_ok)
             self.host_pend = None
+            self.host_pend_ok = True
         if self.rd_pend:  # registered read lands at the end of this clk
             e, w = self.rd_pend
             self.chip.engines[e].tx_fifo.append(w)
@@ -147,10 +172,23 @@ class Dmem:
         if not self.hostq:
             return
         req = self.hostq[0]
-        if req[0] == "pop" and not self.rq_room():
+        if req[0] in ("pop", "peek", "drd") and not self.rq_room():
             return  # no room for the result: the request waits
         self.hostq.popleft()
+        if req[0] == "dwr":     # SPI WRITE_DMEM word
+            self._store(req[1], req[2])
+            return
+        if req[0] == "drd":     # SPI READ_DMEM word: always produces one result
+            ok = req[1] < self.words
+            self.host_pend, self.host_pend_ok = (self.mem[req[1]] if ok else 0), ok
+            return
         e = req[1]
+        if req[0] == "peek":    # SPI RX_POP lookahead: always one result, no pointer change
+            ring = self.rx[e]
+            ok = ring.count > req[2]
+            self.host_pend_ok = ok
+            self.host_pend = self.mem[ring.base + (ring.head + req[2]) % ring.size] if ok else 0
+            return
         if req[0] == "push":
             ring = self.tx[e]
             if ring.enabled and not ring.full:
@@ -207,6 +245,6 @@ class Dmem:
             rx_dest=tuple(self.rx_dest), slot_prio=tuple(self.prio),
             dmem_rd_pend=self.rd_pend, dmem_wr=self.wr, dmem_hash=self.whash,
             hostq=tuple(self.hostq), host_rdata=self.rq[0] if self.rq else 0,
-            host_rvalid=bool(self.rq), host_rq=tuple(self.rq),
+            host_rvalid=bool(self.rq), host_rq=tuple(self.rq), host_rq_ok=tuple(self.rqok),
             host_rd_pend=self.host_pend,
         )
