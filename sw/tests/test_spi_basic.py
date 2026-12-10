@@ -1,4 +1,6 @@
 """P7c: SPI pins, framing, commands, abort."""
+import pytest
+
 from polyglot.regmap import ID, VERSION
 from polyglot.host import SpiHost
 from spi_helpers import DIVS, NS, make
@@ -33,8 +35,9 @@ def test_write_then_read_reg_auto_increment(n, div):
     assert c.irq_out_mask == 0x0F
 
 
-def test_miso_is_zero_when_cs_high_and_outside_reads():
-    c, h = make()
+@NS
+def test_miso_is_zero_when_cs_high_and_outside_reads(n):
+    c, h = make(n)
     h.read_reg(0, 1)
     assert c.uo_out >> 7 == 0
     h.idle(10)
@@ -87,8 +90,9 @@ def test_miso_launch_is_2_clks_after_the_rising_edge():
     h.idle(6)
 
 
-def test_unknown_command_sets_wr_err_and_is_ignored():
-    c, h = make()
+@NS
+def test_unknown_command_sets_wr_err_and_is_ignored(n):
+    c, h = make(n)
     h.frame([0x7E, 1, 2, 3, 4, 5, 6])
     assert c.wr_err
     assert h.status() >> 24 & 1
@@ -106,18 +110,20 @@ def test_write_imem_dmem_and_read_dmem(n):
     assert c.engines[0].imem[255] == 7 and c.engines[0].imem[0] == 8
 
 
-def test_write_imem_while_running_sets_wr_err():
-    c, h = make()
+@NS
+def test_write_imem_while_running_sets_wr_err(n):
+    c, h = make(n)
     h.start(1)
     h.load_program(0, [123])
     assert c.wr_err and c.engines[0].imem[0] != 123
 
 
-def test_read_dmem_out_of_range_sets_wr_err_and_zero():
-    c, h = make()
+@NS
+def test_read_dmem_out_of_range_sets_wr_err_and_zero(n):
+    c, h = make(n)
     assert h.read_dmem(600, 1) == [0]
     assert c.wr_err
-    c2, h2 = make()
+    c2, h2 = make(n)
     h2.write_dmem(700, [1])
     assert c2.wr_err
 
@@ -143,29 +149,32 @@ def test_rx_pop_of_captured_ring_bytes(n):
     assert c.dmem.rx[0].count == 0
 
 
-def test_rx_pop_empty_sets_host_unf_only_for_delivered_words():
-    c, h = make()
+@NS
+def test_rx_pop_empty_sets_host_unf_only_for_delivered_words(n):
+    c, h = make(n)
     c.engines[1].rx_fifo.extend([7])
     assert h.rx_pop(1, 2) == [7, 0]      # second word delivered while empty
     assert c.host_unf[1]
-    c2, h2 = make()
+    c2, h2 = make(n)
     c2.engines[1].rx_fifo.extend([7])
     assert h2.rx_pop(1, 1) == [7]        # the lookahead peek found nothing: not an error
     assert not c2.host_unf[1]
 
 
-def test_rx_pop_does_not_lose_lookahead_word():
-    c, h = make()
+@NS
+def test_rx_pop_does_not_lose_lookahead_word(n):
+    c, h = make(n)
     c.engines[0].rx_fifo.extend([1, 2, 3])
     assert h.rx_pop(0, 1) == [1]
     assert list(c.engines[0].rx_fifo) == [2, 3]
     assert h.rx_pop(0, 2) == [2, 3]
 
 
-def test_exec_over_spi_and_ctrl_step():
+@NS
+def test_exec_over_spi_and_ctrl_step(n):
     from dmem_helpers import jmp, set_
     from polyglot.isa import Cond, SetDst
-    c, h = make()
+    c, h = make(n)
     h.load_program(0, [set_(SetDst.X, 9), set_(SetDst.Y, 3)])
     h.step_engines(1)
     h.idle(10)
@@ -179,8 +188,9 @@ def test_exec_over_spi_and_ctrl_step():
 
 
 # -- abort rules --------------------------------------------------------------------
-def test_abort_mid_write_word_has_no_effect_but_completed_words_stay():
-    c, h = make()
+@NS
+def test_abort_mid_write_word_has_no_effect_but_completed_words_stay(n):
+    c, h = make(n)
     h.abort([1, 0x00, 0x10, 0, 0, 0, 0xA5, 0, 0, 0], extra_bits=17)   # word1 done, word2 partial
     assert c.irq_out_mask == 0xA5
     h.read_reg(0x10)
@@ -188,8 +198,9 @@ def test_abort_mid_write_word_has_no_effect_but_completed_words_stay():
     assert not c.wr_err      # the partial word wrote nothing (not even to 0x14)
 
 
-def test_abort_ctrl_before_4th_byte_drops_it():
-    c, h = make()
+@NS
+def test_abort_ctrl_before_4th_byte_drops_it(n):
+    c, h = make(n)
     h.abort([0x0A, 0x01, 0x00, 0x00], extra_bits=7)   # restart byte incomplete
     h.idle(10)
     assert not c.engines[0].running
@@ -198,8 +209,9 @@ def test_abort_ctrl_before_4th_byte_drops_it():
     assert c.engines[0].running
 
 
-def test_abort_read_has_no_side_effects_and_next_frame_is_clean():
-    c, h = make()
+@NS
+def test_abort_read_has_no_side_effects_and_next_frame_is_clean(n):
+    c, h = make(n)
     c.engines[0].rx_fifo.extend([5, 6, 7])
     h.abort([0x07, 0, 0], extra_bits=8)     # word 0 clocked out for 8 bits only
     assert list(c.engines[0].rx_fifo) == [5, 6, 7]       # nothing committed
@@ -209,16 +221,38 @@ def test_abort_read_has_no_side_effects_and_next_frame_is_clean():
     assert h.read_dmem(0, 1) == [0x1234]
 
 
-def test_abort_after_word_bit0_commits_that_word_only():
-    c, h = make()
+@NS
+def test_abort_after_word_bit0_commits_that_word_only(n):
+    c, h = make(n)
     c.engines[0].rx_fifo.extend([5, 6, 7])
     # dummy + exactly one word + 1 pulse into the next word
     h.abort([0x07, 0, 0], extra_bits=32 + 1)
     assert list(c.engines[0].rx_fifo) == [6, 7]
 
 
-def test_ctrl_applied_atomically_run_two_engines_same_clk():
-    c, h = make()
+@NS
+def test_ctrl_applied_atomically_run_two_engines_same_clk(n):
+    c, h = make(n)
     h.ctrl(run=3)
     h.idle(8)
     assert c.engines[0].running and c.engines[1].running
+
+
+@NS
+@pytest.mark.parametrize("extra", [8, 20, 32, 33, 40, 64, 65])
+def test_abort_rx_pop_ring_mode_keeps_exact_data(n, extra):
+    """Ring mode: the lookahead peek may still sit in hostq/host_pend when CS_n
+    rises. Whatever the abort point, only fully clocked words are consumed and no
+    stale result leaks into the next frame."""
+    c, h = make(n)
+    h.set_ring(0, "rx", 64, 8)
+    for w in range(6):
+        c.engines[0].rx_fifo.append(0x100 + w)
+        h.idle(2 * (n + 1) + 2)
+    assert c.dmem.rx[0].count == 6
+    h.abort([0x07, 0, 0], extra_bits=extra)
+    done = extra // 32          # words whose bit 0 was clocked (pulse 32(k+1))
+    assert c.dmem.rx[0].count == 6 - done and c.dmem.rx[0].head == done
+    assert h.rx_pop(0, 6 - done) == [0x100 + w for w in range(done, 6)]
+    assert c.dmem.rx[0].count == 0 and not c.host_unf[0]
+    assert c.snapshot()["spi"][-2:] == (0, 0)          # outst/discard settled

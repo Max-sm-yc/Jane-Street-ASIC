@@ -50,8 +50,9 @@ def test_unmapped_addresses_read_zero_and_writes_set_wr_err():
         assert c2.wr_err, hex(a)
 
 
-def test_read_ignores_address_low_bits():
-    c, h = make()
+@NS
+def test_read_ignores_address_low_bits(n):
+    c, h = make(n)
     assert h.read_reg(0x0001) == rm.ID and h.read_reg(0x0007) == rm.VERSION
 
 
@@ -84,8 +85,9 @@ def test_config_register_roundtrip_and_effect(n, name):
     assert other == EngineConfig()          # other engines untouched
 
 
-def test_coder_and_crc_registers_roundtrip():
-    c, h = make()
+@NS
+def test_coder_and_crc_registers_roundtrip(n):
+    c, h = make(n)
     b = eng_base(0)
     tx = CoderConfig(stuff_len=6, enc=Enc.NRZI, diff=True, idle=1)
     h.write_reg(b + rm.E_REGS["CODER_TX"], tx.to_cfg())
@@ -100,8 +102,9 @@ def test_coder_and_crc_registers_roundtrip():
     assert c.engines[0]._crcs[0].raw == 0xFFFFFFFF and c.engines[0]._crcs[1].raw == 0x1F
 
 
-def test_crc_raw_registers_keep_bits_across_width_changes():
-    c, h = make()
+@NS
+def test_crc_raw_registers_keep_bits_across_width_changes(n):
+    c, h = make(n)
     b = eng_base(0)
     h.write_reg(b + rm.E_REGS["CRC_A_POLY"], 0x04C11DB7)
     h.write_reg(b + rm.E_REGS["CRC_A_CTL"], 8)          # width 8: the cfg masks the poly
@@ -126,8 +129,9 @@ def test_invalid_values_are_ignored_with_wr_err(name, val):
     assert h.read_reg(eng_base(0) + rm.E_REGS[name]) == RESET[name]
 
 
-def test_read_only_registers_ignore_writes_and_set_wr_err():
-    c, h = make()
+@NS
+def test_read_only_registers_ignore_writes_and_set_wr_err(n):
+    c, h = make(n)
     for name in sorted(rm.RO):
         c.wr_err = False
         h.write_reg(eng_base(1) + rm.E_REGS[name], 0xFFFFFFFF)
@@ -139,8 +143,9 @@ def test_read_only_registers_ignore_writes_and_set_wr_err():
         assert c.wr_err, g
 
 
-def test_config_while_running_ignored_with_wr_err_except_allowed_ones():
-    c, h = make()
+@NS
+def test_config_while_running_ignored_with_wr_err_except_allowed_ones(n):
+    c, h = make(n)
     h.start(1)
     b = eng_base(0)
     for name in ("DIV", "SHIFT", "CODER_TX", "CRC_A_POLY", "WRAP", "RX_DEST", "TX_RING_SIZE"):
@@ -159,8 +164,9 @@ def test_config_while_running_ignored_with_wr_err_except_allowed_ones():
     assert c.engines[0].cfg.div_int == 7
 
 
-def test_irq_flags_w1c_and_irq_out_pin():
-    c, h = make()
+@NS
+def test_irq_flags_w1c_and_irq_out_pin(n):
+    c, h = make(n)
     c.irq_flags = 0b1011
     assert h.read_reg(0x0C) == 0b1011
     h.write_reg(0x0C, 0b0011)
@@ -200,8 +206,9 @@ def test_status_word_layout_and_err_flags_w1c():
     assert h.read_reg(0x14) == 0
 
 
-def test_status_command_reflects_wr_err():
-    c, h = make()
+@NS
+def test_status_command_reflects_wr_err(n):
+    c, h = make(n)
     assert h.status() >> 24 & 1 == 0
     h.write_reg(0x18, 1)                           # RO write
     assert h.status() >> 24 & 1 == 1
@@ -227,3 +234,74 @@ def test_spi_configure_equals_constructor_config(n):
         assert c.engines[e].snapshot() == ref.engines[e].snapshot()   # every derived field
         for off in rm.E_REGS.values():
             assert ref.regmap.read(eng_base(e) + off) == c.regmap.read(eng_base(e) + off)
+
+
+@NS
+def test_every_register_distinct_nonzero_value_on_two_engines(n):
+    """Catches swapped/aliased offsets: each register holds a value no other
+    register of the engine holds, read back through the SPI mux on 2 engines."""
+    from polyglot.isa import Cond, SetDst
+    from dmem_helpers import jmp, set_
+    c, h = make(n)
+    exp = {}
+    for e in (0, n - 1):
+        b = eng_base(e)
+        k = 0x11 * (e + 1)
+        cfg = EngineConfig(div_int=300 + k, div_frac=k, in_base=3 + e, jmp_pin=9, out_base=2,
+                           out_count=5 + e, set_base=7, set_count=3, side_base=10 + e,
+                           side_count=2, push_thresh=12 + e, pull_thresh=20 + e, autopush=True,
+                           fifo_depth=2, resync=3 + e, wrap_bottom=5 + k, wrap_top=40 + k,
+                           wrap_en=True)
+        h.configure(e, cfg)
+        for name, v in (("CODER_TX", CoderConfig(stuff_len=3 + e, enc=Enc.NRZI).to_cfg()),
+                        ("CODER_RX", CoderConfig(stuff_len=4 + e, diff=True).to_cfg()),
+                        ("CRC_A_CTL", 16 | 1 << 8), ("CRC_A_POLY", 0x8005 + e), ("CRC_A_INIT", 0xFFF0 + e),
+                        ("CRC_A_XOROUT", 0xA5A5 + e), ("CRC_A_RESIDUE", 0x800D + e),
+                        ("CRC_B_CTL", 5 | 1 << 9), ("CRC_B_POLY", 0x15 + e), ("CRC_B_INIT", 0x1F - e),
+                        ("CRC_B_XOROUT", 0x0A + e), ("CRC_B_RESIDUE", 0x0C + e),
+                        ("TX_RING_BASE", 100 + 40 * e), ("TX_RING_SIZE", 6 + e),
+                        ("RX_RING_BASE", 300 + 40 * e), ("RX_RING_SIZE", 8 + e)):
+            h.write_reg(b + rm.E_REGS[name], v)
+        h.write_reg(b + rm.E_REGS["RX_DEST"], 1 - e if e < 2 else 0)
+        c.engines[e].imem[:3] = [set_(SetDst.X, 1)] * 3
+        c.engines[e].flags["stuff_err"] = c.engines[e].flags["overflow"] = True
+    assert not c.wr_err
+    # move RO state: push TX ring words (head/tail/count), step one engine (pc), flags set above
+    for e in (0, n - 1):
+        h.tx_push(e, [1, 2, 3 + e])
+        c.engines[e].pc = 17 + e
+    h.idle(4 * (n + 1))
+    rows = {}
+    for e in (0, n - 1):
+        b = eng_base(e)
+        rows[e] = [(name, h.read_reg(b + off)) for name, off in rm.E_REGS.items()]
+    for e in (0, n - 1):
+        got = dict(rows[e])
+        d = c.dmem
+        assert got["DIV"] == (0x11 * (e + 1)) << 16 | 300 + 0x11 * (e + 1)
+        assert got["PIN_IN"] == 9 << 8 | 3 + e and got["PIN_OUT"] == (5 + e) << 8 | 2
+        assert got["PIN_SET"] == 3 << 8 | 7 and got["PIN_SIDE"] == 2 << 8 | 10 + e
+        assert got["FIFO"] == 2 and got["RESYNC"] == 3 + e
+        assert got["CRC_A_CTL"] == 16 | 1 << 8 and got["CRC_A_POLY"] == 0x8005 + e
+        assert got["CRC_A_INIT"] == 0xFFF0 + e and got["CRC_A_XOROUT"] == 0xA5A5 + e
+        assert got["CRC_A_RESIDUE"] == 0x800D + e and got["CRC_B_CTL"] == 5 | 1 << 9
+        assert (got["CRC_B_POLY"], got["CRC_B_INIT"], got["CRC_B_XOROUT"], got["CRC_B_RESIDUE"]) \
+            == (0x15 + e, 0x1F - e, 0x0A + e, 0x0C + e)
+        assert got["WRAP"] == 1 << 16 | (40 + 0x11 * (e + 1)) << 8 | 5 + 0x11 * (e + 1)
+        assert got["TX_RING_BASE"] == 100 + 40 * e and got["TX_RING_SIZE"] == 6 + e
+        assert got["RX_RING_BASE"] == 300 + 40 * e and got["RX_RING_SIZE"] == 8 + e
+        assert got["TX_RING_TAIL"] == d.tx[e].tail and got["TX_RING_HEAD"] == d.tx[e].head
+        assert got["TX_RING_COUNT"] == d.tx[e].count and got["PC"] == c.engines[e].pc
+        assert got["RX_RING_HEAD"] == d.rx[e].head and got["RX_RING_TAIL"] == d.rx[e].tail
+        assert got["RX_DEST"] == (1 - e if e < 2 else 0)
+        assert got["FLAGS"] == 1 << 2 | 1 << 4
+        assert got["CODER_TX"] == CoderConfig(stuff_len=3 + e, enc=Enc.NRZI).to_cfg()
+        assert got["CODER_RX"] == CoderConfig(stuff_len=4 + e, diff=True).to_cfg()
+    # all values within an engine are pairwise distinct where they should be (no aliasing)
+    for e in (0, n - 1):
+        cfgvals = [v for name, v in rows[e] if name not in rm.RO and name not in ("FLAGS",)
+                   and name not in ("PIN_SET",)]
+        assert len(set(cfgvals)) >= len(cfgvals) - 3     # a few registers may share a value by design
+    # the two engines are different (a stuck mux would return engine 0 twice)
+    if n > 1:
+        assert rows[0] != rows[n - 1]

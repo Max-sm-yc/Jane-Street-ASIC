@@ -42,10 +42,11 @@ def uart_tx_from_trace(trace, bit=4):
     return decode_uart([(t[0] >> bit) & 1 for t in trace])
 
 
+@NS
 @pytest.mark.parametrize("div", [4, 8])
-def test_uart_tx_load_configure_start_run_over_spi(div):
+def test_uart_tx_load_configure_start_run_over_spi(n, div):
     prog = assemble((FW / "uart_tx.pasm").read_text())
-    c, h = make(2, div)
+    c, h = make(n, div)
     h.trace = []
     h.load_program(0, prog.words)
     h.configure(0, prog.config)
@@ -56,8 +57,8 @@ def test_uart_tx_load_configure_start_run_over_spi(div):
     assert uart_tx_from_trace(h.trace) == [0x55, 0x41, 0x00, 0xFF]
 
 
-def test_two_engine_uart_bridge_over_spi_with_tx_ring():
-    n = 2
+@NS
+def test_two_engine_uart_bridge_over_spi_with_tx_ring(n):
     rx = assemble((FW / "uart_rx.pasm").read_text())
     tx = assemble((FW / "uart_tx.pasm").read_text())
     c, h = make(n, 4)
@@ -86,5 +87,7 @@ def test_two_engine_uart_bridge_over_spi_with_tx_ring():
     assert not c.wr_err
     assert c.snapshot()["rx_dest"][0] == 1
     assert uart_tx_from_trace(h.trace) == msg
+    ring = c.dmem.tx[1]       # words really went through engine 1's TX ring, not the FIFO
+    assert ring.size == 16 and ring.tail == len(msg) % 16 and ring.head == ring.tail
     # the bridge ran with no host data movement: nothing in either host FIFO
     assert not c.engines[0].rx_fifo and not c.host_ovf[1]

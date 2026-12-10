@@ -80,7 +80,7 @@ An unknown command, an engine byte >= N (IMEM, TX_PUSH, EXEC, RX_POP) or a DMEM 
 
 **Read path.** READ_REG and STATUS are combinational reads of the regmap at the latch edge. READ_DMEM and RX_POP use the host read-data path (`hostq` request, host slot, result queue; see the P7b section) with a one-word prefetch, because the 2 clks between two words are shorter than the up to N+2 clks a DMEM read takes:
 - Word `k` is *latched* into the shift register at data-phase edge `d = 32k` (the same rising edge that samples word `k-1`'s last bit; `k = 0` is the dummy byte's last edge) and its MSB is launched at that edge. Latching takes the head of the result queue. READ_DMEM: word 0's `drd` request is issued when addr16 completes; at each latch the request for word `k+1` is issued. RX_POP: word 0's `peek(e, 0)` is issued when engine8 completes.
-- RX_POP uses non-destructive `peek(e, off)` (RX ring head + off, or `rx_fifo[off]`) and a separate `commit(e)` that advances the head or pops the FIFO without a DMEM access. At latch `k` the target first commits word `k-1` (its last bit is being sampled), then latches word `k`, then issues `peek(e, 1)` for word `k+1` (word `k` is still unconsumed at the head), or `peek(e, 0)` if word `k` was empty. A word is therefore consumed exactly when its 32 bits have been clocked out; a frame ended earlier loses nothing, and the lookahead peek has no side effect.
+- RX_POP uses non-destructive `peek(e, off)` (a normal `hostq` request served in the host slot that lands in the result queue; it is *not* the call-time peek that P7b removed) (RX ring head + off, or `rx_fifo[off]`) and a separate `commit(e)` that advances the head or pops the FIFO without a DMEM access. At latch `k` the target first commits word `k-1` (its last bit is being sampled), then latches word `k`, then issues `peek(e, 1)` for word `k+1` (word `k` is still unconsumed at the head), or `peek(e, 0)` if word `k` was empty. A word is therefore consumed exactly when its 32 bits have been clocked out; a frame ended earlier loses nothing, and the lookahead peek has no side effect.
 - Every `peek` and `drd` produces exactly one result, with a valid flag (`host_rq_ok`): an empty source or an address outside DMEM yields word 0 with valid = 0. A word with valid = 0 is *delivered* at its first data pulse (`d = 32k + 1`): RX_POP sets `host_unf[e]`, READ_DMEM sets `wr_err`; it is never committed. The spare lookahead at the end of a frame never sets any flag.
 - Results of requests still outstanding when a frame ends are discarded in arrival order (`outst` and `discard` counters in the target), so they cannot leak into the next frame. Latching with an empty queue (only possible above the supported SCK rate) shifts 0 and sets `wr_err`.
 
@@ -109,7 +109,7 @@ An unknown command, an engine byte >= N (IMEM, TX_PUSH, EXEC, RX_POP) or a DMEM 
 
 ### Engine block (0x0100 x (e+1))
 
-All registers are 32 bits. Reserved bits read 0 and are ignored on write.
+All registers are 32 bits. Reserved bits read 0. Writing them is ignored, except `CODER_TX`/`CODER_RX`, where a set bit above bit 10 (or a reserved mode) is an invalid value (`wr_err`, no change).
 
 | Offset | Name | Width | R/W | Reset | Fields |
 |---|---|---|---|---|---|
@@ -158,3 +158,5 @@ Ring `HEAD`/`TAIL`/`COUNT` are live pointers (see isa.md "DMEM, rings and chaini
 ## Snapshot additions (P7c)
 
 `irq_out_mask`, `host_rq_ok` (valid flags parallel to `host_rq`), `hostq` entries `("peek", e, off)`, `("drd", addr)`, `("dwr", addr, word)` besides push/pop, and `spi = (active, nbits, sh, cmd, hdr, acc, nwords, bad, out_sr, cur, miso, sck_prev, outst, discard)`: `active` frame flag, `nbits` rising edges seen, `sh` the MOSI shift register, `cmd`, `hdr` header bytes after the command, `acc` the word being assembled, `nwords` completed words, `bad` unknown-command flag, `out_sr` the latched output word, `cur` its state (0 ok, 1 empty, 2 underrun), `miso` the MISO register, `sck_prev` the edge flop, `outst`/`discard` the read-result counters. Config registers are not in the snapshot (compare through `Regmap.read`).
+
+RX_POP on an engine whose `rx_dest != 0xF` races the engine's chain moves out of `rx_fifo` in FIFO mode: the result is unspecified (the host should only pop engines that do not chain).
