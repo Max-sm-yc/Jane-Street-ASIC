@@ -29,3 +29,17 @@ This matches the TT UART convention: RX = `ui_in[3]` = P11, TX = `uo_out[4]` = P
 - Input synchronizer: all external inputs pass through 2 flops before the engines see them (2-clk latency).
 - Output merge: per logical pin, the lowest-numbered engine with OE=1 drives value and OE. An output-only pin (P13-P15) outputs the winning engine's value, or 0 if no engine has OE=1 on it, so firmware must enable OE (SET PINDIRS or the line TX enable) before it drives P13-P15. The host SPI pins `ui_in[5..7]` are never routed to engines.
 - `f_clk` default is 60 MHz; timing in tests and firmware is computed from it.
+
+## Host operation timing (P7a, binding for P7c)
+
+Every host operation (`ctrl`, `exec`, TX push, RX pop, IMEM write and, in P7c, config writes) is queued and applied at the END of clk k, in this fixed order:
+1. IMEM writes
+2. FIFO ops (call order)
+3. EXEC
+4. CTRL (restart, run, halt, step)
+
+Engines see the effect in clk k+1, so an EXEC and a CTRL issued in the same clk act on the same next clk. Several CTRL writes in one clk have their masks OR'd. IMEM write addresses are 8 bits (taken mod 256). The `Chip` back-door helpers follow the same rule.
+
+## Output-only pins at power-up
+
+P13-P15 (`uo_out[3..5]`) drive 0 until firmware sets OE (SET PINDIRS or line TX enable). A UART TX on P14 therefore idles low until the engine is initialized; the firmware init sequence must set the pin high first (SET PINS 1 before, or together with, SET PINDIRS) so the line never glitches low after enable.

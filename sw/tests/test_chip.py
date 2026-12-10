@@ -251,6 +251,7 @@ def test_uio_input_synced():
 def test_exec_jmp_on_halted_engine(n):
     c = mk(n, [[set_(SetDst.X, 1), set_(SetDst.X, 2), set_(SetDst.X, 3)]] + [[]] * (n - 1))
     c.exec(0, jmp(Cond.ALWAYS, 2))
+    c.step()  # queued op applied at the end of this clk
     assert c.snapshot()["engines"][0]["pc"] == 0
     c.step()
     assert c.snapshot()["engines"][0]["pc"] == 2
@@ -267,9 +268,11 @@ def test_exec_non_jump_keeps_pc_and_running_engine(n):
     c.step()
     c.exec(0, set_(SetDst.Y, 9))
     c.step()
+    c.step()
     s = c.snapshot()["engines"][0]
     assert s["y"] == 9 and s["pc"] == 0
     c.exec(0, jmp(Cond.ALWAYS, 5))
+    c.step()
     c.step()
     assert c.snapshot()["engines"][0]["pc"] == 5
 
@@ -291,7 +294,9 @@ def test_exec_stalls_and_retries():
 def test_second_exec_while_pending_is_ignored_with_wr_err():
     c = mk(2, [[], []])
     c.exec(0, I(Op.WAIT, pol=1, src=WaitSrc.IRQ, idx=2, timeout_en=0, alt=0))
+    c.step()
     c.exec(0, set_(SetDst.X, 5))
+    c.step()
     assert c.snapshot()["wr_err"]
     for _ in range(3):
         c.step()
@@ -333,16 +338,20 @@ def test_step_mask_ignored_for_running_engine():
 def test_imem_write_while_running_ignored_sets_wr_err(n):
     c = mk(n, [[jmp(Cond.ALWAYS, 0)]] + [[]] * (n - 1))
     c.write_imem(0, 3, 0x1234)
+    assert c.engines[0].imem[3] == 0  # queued until the end of the clk
+    c.step()
     assert c.engines[0].imem[3] == 0x1234 and not c.snapshot()["wr_err"]
     c.ctrl(run=1)
     c.step()
     c.step()
     c.write_imem(0, 3, 0x9999)
+    c.step()
     assert c.engines[0].imem[3] == 0x1234
     assert c.snapshot()["wr_err"]
     c.ctrl(halt=1)
     c.step()
     c.write_imem(0, 3, 0x9999)
+    c.step()
     assert c.engines[0].imem[3] == 0x9999
     assert c.snapshot()["wr_err"]  # sticky
 
@@ -354,8 +363,10 @@ def test_tx_fifo_full_sets_host_ovf(n, depth):
     c = mk(n, [[]] * n, cfgs)
     for w in range(depth):
         c.push_tx(1, 100 + w)
+    c.step()
     assert not c.snapshot()["host_ovf"][1]
     c.push_tx(1, 999)
+    c.step()
     s = c.snapshot()
     assert s["host_ovf"][1] and not s["host_ovf"][0]
     assert s["engines"][1]["tx_fifo"] == tuple(100 + w for w in range(depth))
@@ -365,10 +376,17 @@ def test_tx_fifo_full_sets_host_ovf(n, depth):
 def test_rx_pop_empty_returns_zero_sets_host_unf(n):
     c = mk(n, [[]] * n)
     assert c.pop_rx(0) == 0
+    c.step()
     assert c.snapshot()["host_unf"][0] and not c.snapshot()["host_unf"][1]
     c.engines[1].rx_fifo.extend([7, 8])
-    assert c.pop_rx(1) == 7 and c.pop_rx(1) == 8 and not c.snapshot()["host_unf"][1]
-    assert c.pop_rx(1) == 0 and c.snapshot()["host_unf"][1]
+    # return value = FIFO state at call time, after earlier queued pops
+    assert c.pop_rx(1) == 7 and c.pop_rx(1) == 8
+    assert c.engines[1].rx_fifo  # not popped until the end of the clk
+    c.step()
+    assert not c.engines[1].rx_fifo and not c.snapshot()["host_unf"][1]
+    assert c.pop_rx(1) == 0
+    c.step()
+    assert c.snapshot()["host_unf"][1]
 
 
 def test_pushed_word_reaches_engine_through_pull():
@@ -404,3 +422,120 @@ def test_crc_ok_cond_false_with_inert_banks(n):
     for _ in range(3):
         e.step(0, 0)
     assert e.x == 2
+
+
+# -- host-op timing (fix round 1) ---------------------------------------------
+def test_ctrl_calls_or_together():
+    c = mk(3, [[], [], []])
+    c.ctrl(run=1)
+    c.ctrl(run=4)
+    c.step()
+    assert c.snapshot()["running"] == 0b101
+
+
+@NS
+def test_exec_and_ctrl_take_effect_on_same_next_clk(n):
+    # e0 halted + EXEC; e1 halted + run: both act in the same clk (k+1)
+    p1 = [set_(SetDst.X, 4), jmp(Cond.ALWAYS, 1)]
+    c = mk(n, [[], p1] + [[]] * (n - 2))
+    c.exec(0, set_(SetDst.X, 9))
+    c.ctrl(run=2)
+    c.step()
+    s = c.snapshot()["engines"]
+    assert s[0]["x"] == 0 and s[1]["x"] == 0 and s[1]["pc"] == 0
+    c.step()
+    s = c.snapshot()["engines"]
+    assert s[0]["x"] == 9 and s[1]["x"] == 4
+
+
+def test_host_op_order_imem_fifo_exec_ctrl():
+    c = mk(2, [[jmp(Cond.ALWAYS, 0)], []])
+    # write_imem applies before ctrl: accepted while still halted
+    c.write_imem(0, 5, 0x77)
+    c.ctrl(run=1)
+    c.step()
+    assert c.engines[0].imem[5] == 0x77 and not c.snapshot()["wr_err"]
+    # halt applies after write_imem: the write sees a running engine, ignored
+    c.write_imem(0, 5, 0x88)
+    c.ctrl(halt=1)
+    c.step()
+    assert c.engines[0].imem[5] == 0x77 and c.snapshot()["wr_err"]
+    # push applies before restart, restart clears it
+    c.push_tx(0, 1)
+    c.ctrl(restart=1)
+    c.step()
+    assert c.snapshot()["engines"][0]["tx_fifo"] == ()
+    # exec applies before ctrl restart: restart drops the pending EXEC
+    c.exec(0, set_(SetDst.X, 3))
+    c.ctrl(restart=1)
+    c.step()
+    assert c.snapshot()["engines"][0]["exec_valid"] == 0
+
+
+def test_snapshot_has_step_pend_and_inj_started():
+    c = mk(2, [[], []])
+    c.ctrl(step=1)
+    c.step()
+    e = c.snapshot()["engines"][0]
+    assert e["step_pend"] == 1 and e["inj_started"] == 0
+    c.step()
+    assert c.snapshot()["engines"][0]["step_pend"] == 0
+    c.exec(1, I(Op.WAIT, pol=1, src=WaitSrc.IRQ, idx=2, timeout_en=0, alt=0))
+    c.step()
+    c.step()
+    e = c.snapshot()["engines"][1]
+    assert e["inj_started"] == 1 and e["exec_valid"] == 1
+
+
+@NS
+def test_restart_realigns_divider_phase(n):
+    cfgs = [EngineConfig(set_base=e, set_count=1, div_int=3) for e in range(n)]
+    c = mk(n, [toggler()] * n, cfgs)
+    c.ctrl(run=1)
+    c.step()
+    for _ in range(4):
+        c.step()
+    c.ctrl(run=2)  # engine 1 starts later: different divider phase
+    c.step()
+    for _ in range(4):
+        c.step()
+    c.ctrl(halt=3)
+    c.step()
+    s = c.snapshot()["engines"]
+    assert s[0]["acc"] != s[1]["acc"]
+    c.ctrl(restart=3)
+    c.step()
+    assert [e["acc"] for e in c.snapshot()["engines"][:2]] == [0, 0]
+    c.ctrl(run=3)
+    c.step()
+    for _ in range(40):
+        c.step()
+        a, b = c.snapshot()["engines"][:2]
+        assert (a["pc"], a["acc"], a["delay_left"]) == (b["pc"], b["acc"], b["delay_left"])
+
+
+def test_rs_prev_tracked_while_halted():
+    cfg = EngineConfig(in_base=8)
+    c = Chip([cfg], [[]], n_engines=1)
+    for _ in range(4):
+        c.step(ui_in=1)
+    assert c.snapshot()["engines"][0]["rs_prev"] == 1
+    for _ in range(4):
+        c.step(ui_in=0)
+    assert c.snapshot()["engines"][0]["rs_prev"] == 0
+
+
+def test_write_imem_address_wraps_mod_256():
+    c = mk(2, [[], []])
+    c.write_imem(0, 256 + 3, 0xABCD)
+    c.step()
+    assert c.engines[0].imem[3] == 0xABCD
+
+
+def test_exec_on_halted_engine_ignores_divider():
+    c = mk(2, [[], []], [EngineConfig(div_int=5), EngineConfig(div_int=5)])
+    c.exec(0, set_(SetDst.X, 5))
+    c.step()
+    c.step()  # exactly one clk after it was applied
+    e = c.snapshot()["engines"][0]
+    assert e["x"] == 5 and e["exec_valid"] == 0

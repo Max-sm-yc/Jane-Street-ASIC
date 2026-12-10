@@ -5,16 +5,16 @@ RTL is co-simulated against ``Chip.snapshot()`` every clk.
 
 ``step(ui_in, uio_in)`` advances one clk and returns the outputs
 ``(uo_out, uio_out, uio_oe)`` as driven after that clk. Host actions called
-between steps (``write_imem``, ``push_tx``, ``pop_rx``, ``exec``) act
-immediately on the state the next ``step`` sees; ``ctrl`` is queued and applied
-at the end of the next ``step`` (a register write takes effect at the clock
-edge). These methods are back-door helpers for unit tests; the SPI path (P7c)
+between steps (``write_imem``, ``push_tx``, ``pop_rx``, ``exec``, ``ctrl``) are
+queued and applied at the end of the next ``step`` in a fixed order (a host
+write takes effect at the clock edge); engines see them one step later. These methods are back-door helpers for unit tests; the SPI path (P7c)
 reaches the same state through the host interface.
 """
 
 from __future__ import annotations
 
 from .engine import Engine, EngineConfig
+from .isa import IMEM_DEPTH
 
 MAX_ENGINES = 4
 F_CLK_DEFAULT = 60_000_000
@@ -41,7 +41,8 @@ class Chip:
         self.reset_state()
 
     def reset_state(self) -> None:
-        """Chip-level reset values (engines are built halted by __init__)."""
+        """Reset chip-level state and the host-op queues. Engines are not rebuilt:
+        they are constructed halted by __init__ and keep their own state."""
         self.cycle = 0
         self.irq_flags = 0
         self.wr_err = False
@@ -49,7 +50,10 @@ class Chip:
         self.host_unf = [False] * self.n
         self._sync_ui = [0, 0]   # [stage 1, stage 2]
         self._sync_uio = [0, 0]
-        self._ctrl: tuple[int, int, int, int] | None = None
+        self._q_imem: list[tuple[int, int, int]] = []
+        self._q_fifo: list[tuple[str, int, int]] = []
+        self._q_exec: list[tuple[int, int]] = []
+        self._ctrl = [0, 0, 0, 0]  # run, halt, step, restart (OR-accumulated)
         self._val, self._oe = self._merge()
 
     # -- pins ------------------------------------------------------------
@@ -99,21 +103,44 @@ class Chip:
         self._sync_ui = [ui_in, self._sync_ui[0]]
         self._sync_uio = [uio_in, self._sync_uio[0]]
         self._val, self._oe = self._merge()
-        self._apply_ctrl()
+        self._apply_host()
         self.cycle += 1
         return self.uo_out, self.uio_out, self.uio_oe
 
     # -- host control (back door) ------------------------------------------
+    # Every host op is queued and applied at the END of the next step, in this
+    # fixed order: write_imem, FIFO ops (call order), exec, ctrl. Engines see
+    # the effect in the following step.
     def ctrl(self, run: int = 0, halt: int = 0, step: int = 0, restart: int = 0) -> None:
-        """Queue masks (bit e = engine e); applied at the end of the next step.
-        Order: restart, run, halt (halt wins over run), then step."""
-        self._ctrl = (run, halt, step, restart)
+        """Masks (bit e = engine e); several calls before a step are OR'd.
+        Applied in order restart, run, halt (halt wins over run), step."""
+        for k, m in enumerate((run, halt, step, restart)):
+            self._ctrl[k] |= m
 
-    def _apply_ctrl(self) -> None:
-        if self._ctrl is None:
-            return
+    def _apply_host(self) -> None:
+        for engine, addr, word in self._q_imem:
+            e = self.engines[engine]
+            if e.running:
+                self.wr_err = True
+            else:
+                e.imem[addr % IMEM_DEPTH] = word & 0xFFFFFFFF
+        for op, engine, word in self._q_fifo:
+            e = self.engines[engine]
+            if op == "push":
+                if len(e.tx_fifo) >= e.cfg.fifo_depth:
+                    self.host_ovf[engine] = True
+                else:
+                    e.tx_fifo.append(word & 0xFFFFFFFF)
+            elif e.rx_fifo:
+                e.rx_fifo.popleft()
+            else:
+                self.host_unf[engine] = True
+        for engine, word in self._q_exec:
+            if not self.engines[engine].inject(word):
+                self.wr_err = True
+        self._q_imem, self._q_fifo, self._q_exec = [], [], []
         run, halt, step, restart = self._ctrl
-        self._ctrl = None
+        self._ctrl = [0, 0, 0, 0]
         for k, e in enumerate(self.engines):
             b = 1 << k
             if restart & b:
@@ -128,31 +155,26 @@ class Chip:
     def exec(self, engine: int, word: int) -> None:
         """Inject ``word``; a second EXEC while one is pending is ignored and
         sets wr_err. A halted engine retries it every clk until it completes."""
-        if not self.engines[engine].inject(word):
-            self.wr_err = True
+        self._q_exec.append((engine, word))
 
     def write_imem(self, engine: int, addr: int, word: int) -> None:
-        e = self.engines[engine]
-        if e.running:
-            self.wr_err = True
-            return
-        e.imem[addr] = word & 0xFFFFFFFF
+        """Address wraps mod IMEM_DEPTH (8-bit). Ignored with wr_err if the
+        engine runs when the write is applied."""
+        self._q_imem.append((engine, addr, word))
 
     def push_tx(self, engine: int, word: int) -> None:
-        """Host TX push. Full TX FIFO: word dropped, sticky host_ovf[engine]."""
-        e = self.engines[engine]
-        if len(e.tx_fifo) >= e.cfg.fifo_depth:
-            self.host_ovf[engine] = True
-        else:
-            e.tx_fifo.append(word & 0xFFFFFFFF)
+        """Host TX push. Full TX FIFO at apply time: word dropped, sticky
+        host_ovf[engine]."""
+        self._q_fifo.append(("push", engine, word))
 
     def pop_rx(self, engine: int) -> int:
-        """Host RX pop. Empty RX FIFO: returns 0, sticky host_unf[engine]."""
-        e = self.engines[engine]
-        if not e.rx_fifo:
-            self.host_unf[engine] = True
-            return 0
-        return e.rx_fifo.popleft()
+        """Host RX pop. Returns the word at the head of the RX FIFO as seen at
+        call time (after earlier queued pops), 0 if empty; the pop itself and
+        the sticky host_unf[engine] happen when applied."""
+        k = sum(1 for op, e, _ in self._q_fifo if op == "pop" and e == engine)
+        self._q_fifo.append(("pop", engine, 0))
+        fifo = self.engines[engine].rx_fifo
+        return fifo[k] if k < len(fifo) else 0
 
     # -- co-sim contract -------------------------------------------------
     def snapshot(self) -> dict:
