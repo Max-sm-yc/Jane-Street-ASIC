@@ -51,6 +51,7 @@ class Chip:
         self.wr_err = False
         self.host_ovf = [False] * self.n
         self.host_unf = [False] * self.n
+        self.hostq_ovf = False  # sticky: request queue full, pop request dropped
         self._sync_ui = [0, 0]   # [stage 1, stage 2]
         self._sync_uio = [0, 0]
         self._q_imem: list[tuple[int, int, int]] = []
@@ -131,7 +132,9 @@ class Chip:
             else:
                 e.imem[addr % IMEM_DEPTH] = word & 0xFFFFFFFF
         for cfg in self._q_cfg:
-            if cfg[0] == "ring":
+            if self.engines[cfg[1]].running:  # config only while halted
+                self.wr_err = True
+            elif cfg[0] == "ring":
                 self.dmem.set_ring(*cfg[1:])
             else:
                 self.dmem.rx_dest[cfg[1]] = cfg[2]
@@ -145,13 +148,15 @@ class Chip:
                     self.host_ovf[engine] = True
                 else:
                     e.tx_fifo.append(word & 0xFFFFFFFF)
-            elif self.dmem.rx[engine].enabled:
+            elif self.dmem.rx[engine].enabled:  # result arrives via the host slot
                 if not self.dmem.enqueue(("pop", engine)):
-                    self.host_unf[engine] = True
-            elif e.rx_fifo:
-                e.rx_fifo.popleft()
-            else:
+                    self.hostq_ovf = True
+            elif not e.rx_fifo:
                 self.host_unf[engine] = True
+            elif not self.dmem.rq_room():
+                self.hostq_ovf = True  # word stays in the FIFO
+            else:
+                self.dmem.rq.append(e.rx_fifo.popleft())
         for engine, word in self._q_exec:
             if not self.engines[engine].inject(word):
                 self.wr_err = True
@@ -162,7 +167,7 @@ class Chip:
             b = 1 << k
             if restart & b:
                 e.restart()
-                self.dmem.drop_inflight(k)
+                self.dmem.flush_tx(k)
             if run & b:
                 e.running = True
             if halt & b:
@@ -200,22 +205,27 @@ class Chip:
         Without: full TX FIFO at apply time drops the word, sticky host_ovf."""
         self._q_fifo.append(("push", engine, word))
 
-    def pop_rx(self, engine: int) -> int:
-        """Host RX pop (RX ring if enabled, else FIFO). Returns the word at the
-        head of the RX ring/FIFO as seen at call time (after earlier queued pops), 0 if empty; the pop itself and
-        the sticky host_unf[engine] happen when applied."""
-        k = sum(1 for op, e, _ in self._q_fifo if op == "pop" and e == engine)
+    def pop_rx(self, engine: int) -> None:
+        """Host RX pop request (RX ring if enabled, else FIFO). Returns nothing:
+        the word arrives in the host read-result queue (``host_read_result``).
+        FIFO mode: popped at apply (end of clk), result visible right away. Ring
+        mode: queued for the host slot; the word lands one clk after the slot.
+        Empty source: sticky host_unf[engine], no result. Request queue full:
+        sticky hostq_ovf. Result queue full: FIFO mode leaves the word (hostq_ovf),
+        ring mode keeps the request waiting."""
         self._q_fifo.append(("pop", engine, 0))
-        if self.dmem.rx[engine].enabled:  # ring: peek DMEM, pop happens in the host slot
-            return self.dmem.peek(engine, k + self.dmem.queued_pops(engine))
-        fifo = self.engines[engine].rx_fifo
-        return fifo[k] if k < len(fifo) else 0
+
+    def host_read_result(self) -> int | None:
+        """Drain one word from the host read-result queue now (a register read:
+        takes effect immediately). None if empty."""
+        return self.dmem.host_result()
 
     # -- co-sim contract -------------------------------------------------
     def snapshot(self) -> dict:
         return dict(
             cycle=self.cycle, flags=self.irq_flags, wr_err=self.wr_err,
             host_ovf=tuple(self.host_ovf), host_unf=tuple(self.host_unf),
+            hostq_ovf=self.hostq_ovf,
             running=sum(1 << k for k, e in enumerate(self.engines) if e.running),
             sync_ui=tuple(self._sync_ui), sync_uio=tuple(self._sync_uio),
             engines=[e.snapshot() for e in self.engines],

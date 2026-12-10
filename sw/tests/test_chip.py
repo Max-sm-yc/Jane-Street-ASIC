@@ -40,7 +40,8 @@ def test_reset_snapshot_contract(n):
     assert set(s) == {"cycle", "flags", "wr_err", "host_ovf", "host_unf", "running",
                       "sync_ui", "sync_uio", "engines",
                       "slot", "rings", "rx_dest", "slot_prio", "dmem_rd_pend",
-                      "dmem_wr", "hostq"}
+                      "dmem_wr", "hostq", "hostq_ovf", "dmem_hash", "host_rdata",
+                      "host_rvalid", "host_rq", "host_rd_pend"}
     assert s["cycle"] == 0 and s["flags"] == 0 and s["running"] == 0
     assert not s["wr_err"] and s["host_ovf"] == (False,) * n and s["host_unf"] == (False,) * n
     assert len(s["engines"]) == n and s["sync_ui"] == (0, 0) and s["sync_uio"] == (0, 0)
@@ -375,18 +376,23 @@ def test_tx_fifo_full_sets_host_ovf(n, depth):
 
 
 @NS
-def test_rx_pop_empty_returns_zero_sets_host_unf(n):
+def test_rx_pop_empty_sets_host_unf_and_no_result(n):
     c = mk(n, [[]] * n)
-    assert c.pop_rx(0) == 0
+    c.pop_rx(0)
     c.step()
     assert c.snapshot()["host_unf"][0] and not c.snapshot()["host_unf"][1]
+    assert c.host_read_result() is None
     c.engines[1].rx_fifo.extend([7, 8])
-    # return value = FIFO state at call time, after earlier queued pops
-    assert c.pop_rx(1) == 7 and c.pop_rx(1) == 8
+    c.pop_rx(1)
+    c.pop_rx(1)
     assert c.engines[1].rx_fifo  # not popped until the end of the clk
     c.step()
     assert not c.engines[1].rx_fifo and not c.snapshot()["host_unf"][1]
-    assert c.pop_rx(1) == 0
+    s = c.snapshot()
+    assert s["host_rq"] == (7, 8) and s["host_rdata"] == 7 and s["host_rvalid"]
+    assert (c.host_read_result(), c.host_read_result(), c.host_read_result()) == (7, 8, None)
+    assert not c.snapshot()["host_rvalid"]
+    c.pop_rx(1)
     c.step()
     assert c.snapshot()["host_unf"][1]
 

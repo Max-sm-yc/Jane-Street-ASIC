@@ -12,11 +12,14 @@ owner touches DMEM; one access per clk; read latency 1 clk.
 
 from __future__ import annotations
 
+import struct
+import zlib
 from collections import deque
 from dataclasses import dataclass
 
 DMEM_WORDS = 512
-HOSTQ_DEPTH = 4
+HOSTQ_DEPTH = 4     # global host request queue
+HOSTRQ_DEPTH = 4    # global host read-result queue
 RX_DEST_NORMAL = 0xF
 M32 = 0xFFFFFFFF
 
@@ -54,6 +57,9 @@ class Dmem:
         self.rd_pend: tuple[int, int] | None = None  # (engine, word) lands next clk
         self.hostq: deque[tuple] = deque()  # ("push", e, word) | ("pop", e)
         self.wr: tuple[int, int] | None = None       # (addr, data) written this clk
+        self.whash = 0                                # CRC32 chain over all writes
+        self.host_pend: int | None = None            # host read data, lands next clk
+        self.rq: deque[int] = deque()                # host read-result queue
 
     # -- configuration (applied as host ops by the chip) ----------------------
     def check_ring(self, engine: int, kind: str, base: int, size: int) -> None:
@@ -65,6 +71,14 @@ class Dmem:
     def set_ring(self, engine: int, kind: str, base: int, size: int) -> None:
         """Reconfigure: pointers and count reset to 0."""
         (self.tx if kind == "tx" else self.rx)[engine] = Ring(base, size)
+        self.drop_inflight(engine)
+
+    def flush_tx(self, engine: int) -> None:
+        """Engine restart: empty its own TX ring and drop an in-flight read.
+        The RX ring is untouched (sniffer data survives)."""
+        r = self.tx[engine]
+        r.head = r.tail = r.count = 0
+        self.drop_inflight(engine)
 
     def check_dest(self, engine: int, dest: int) -> None:
         if not 0 <= engine < self.n:
@@ -82,10 +96,15 @@ class Dmem:
         inflight = 1 if self.rd_pend and self.rd_pend[0] == j else 0
         return len(self.chip.engines[j].tx_fifo) + inflight < self.chip.engines[j].cfg.fifo_depth
 
+    def _store(self, addr: int, data: int) -> None:
+        """The only DMEM write path (rings, chaining, host)."""
+        data &= M32
+        self.mem[addr] = data
+        self.wr = (addr, data)
+        self.whash = zlib.crc32(struct.pack("<HI", addr, data), self.whash)
+
     def _write(self, ring: Ring, word: int) -> None:
-        addr = ring.base + ring.tail
-        self.mem[addr] = word & M32
-        self.wr = (addr, word & M32)
+        self._store(ring.base + ring.tail, word)
         ring.tail = (ring.tail + 1) % ring.size
         ring.count += 1
 
@@ -95,13 +114,12 @@ class Dmem:
         ring.count -= 1
         return w
 
-    def peek(self, engine: int, k: int) -> int:
-        """Word k places behind the RX ring head, 0 if absent (back door)."""
-        r = self.rx[engine]
-        return self.mem[r.base + (r.head + k) % r.size] if k < r.count else 0
+    def rq_room(self) -> bool:
+        """Result queue can take another word, counting a pending host read."""
+        return len(self.rq) + (self.host_pend is not None) < HOSTRQ_DEPTH
 
-    def queued_pops(self, engine: int) -> int:
-        return sum(1 for q in self.hostq if q[0] == "pop" and q[1] == engine)
+    def host_result(self) -> int | None:
+        return self.rq.popleft() if self.rq else None
 
     def enqueue(self, req: tuple) -> bool:
         if len(self.hostq) >= HOSTQ_DEPTH:
@@ -112,6 +130,9 @@ class Dmem:
     # -- per-clk service ------------------------------------------------------
     def serve(self, cycle: int) -> None:
         self.wr = None
+        if self.host_pend is not None:  # host read data register lands
+            self.rq.append(self.host_pend)
+            self.host_pend = None
         if self.rd_pend:  # registered read lands at the end of this clk
             e, w = self.rd_pend
             self.chip.engines[e].tx_fifo.append(w)
@@ -125,7 +146,10 @@ class Dmem:
     def _host_slot(self) -> None:
         if not self.hostq:
             return
-        req = self.hostq.popleft()
+        req = self.hostq[0]
+        if req[0] == "pop" and not self.rq_room():
+            return  # no room for the result: the request waits
+        self.hostq.popleft()
         e = req[1]
         if req[0] == "push":
             ring = self.tx[e]
@@ -136,7 +160,7 @@ class Dmem:
         else:
             ring = self.rx[e]
             if ring.enabled and ring.count:
-                self._read(ring)
+                self.host_pend = self._read(ring)
             else:
                 self.chip.host_unf[e] = True
 
@@ -181,5 +205,8 @@ class Dmem:
             slot=self.chip.cycle % (self.n + 1),
             rings=tuple((self.tx[e].snap(), self.rx[e].snap()) for e in range(self.n)),
             rx_dest=tuple(self.rx_dest), slot_prio=tuple(self.prio),
-            dmem_rd_pend=self.rd_pend, dmem_wr=self.wr, hostq=tuple(self.hostq),
+            dmem_rd_pend=self.rd_pend, dmem_wr=self.wr, dmem_hash=self.whash,
+            hostq=tuple(self.hostq), host_rdata=self.rq[0] if self.rq else 0,
+            host_rvalid=bool(self.rq), host_rq=tuple(self.rq),
+            host_rd_pend=self.host_pend,
         )
