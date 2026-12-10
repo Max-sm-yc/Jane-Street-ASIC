@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = ["crcmod"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "hypothesis"]
 
 [tool.setuptools.packages.find]
 include = ["polyglot*"]
