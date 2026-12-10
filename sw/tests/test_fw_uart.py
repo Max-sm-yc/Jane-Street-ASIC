@@ -28,7 +28,7 @@ def sigrok_uart(tmp_path, rec, net, baud, fmt, start=0, downsample=1):
     d, par, stop = FMTS[fmt]
     vcd = tmp_path / "uart.vcd"
     write_vcd(vcd, rec, [net], start=start)
-    opts = (f"uart:rx={net}:baudrate={scaled_rate(baud) / downsample:.0f}:data_bits={d}"
+    opts = (f"uart:rx={net}:baudrate={scaled_rate(baud):.0f}:data_bits={d}"
             f":parity={'none' if par is None else par}:stop_bits={float(stop)}")
     out = sigrok(vcd, opts, "uart=rx-data", downsample=downsample)
     warn = sigrok(vcd, opts, "uart=rx-warnings", downsample=downsample)

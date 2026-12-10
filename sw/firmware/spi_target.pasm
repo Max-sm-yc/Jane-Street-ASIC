@@ -17,7 +17,7 @@
 ;            a master that samples at its next rising edge (4 clks later at
 ;            clk/8) has one clk to spare. Faster than clk/8 would sample the
 ;            previous bit (the sync flops cost 2 clks).
-; Cost     : 28 instructions. The bit loop is wait / out / wait / in / jmp.
+; Cost     : 22 instructions. The bit loop is wait / out / wait / in / jmp.
 ; Limits   : CS-low to first SCK edge >= 4 clks. PULL and alignment of the next
 ;            reply run while CS is high after a frame: a CS-high gap of
 ;            >= 2*(32-FRAME) + 12 clks (60 clks for 8-bit MSB-first words,

@@ -16,7 +16,7 @@
 ;            twice the line rate, so the decode backlog drains between frames.
 ; Host     : one RX word per frame: data in [DATA_BITS-1:0], then parity (if
 ;            any) and the stop bit(s). A word with the right tail = good frame.
-; Cost     : 26 instructions. Wrap: .wrap_target is the JTAB, .wrap the idle
+; Cost     : 29 instructions. Wrap: .wrap_target is the JTAB, .wrap the idle
 ;            entry, so the idle loop (JTAB + IN) costs 2 ticks and no jump.
 ; Limits   : tolerates about +-3.5 % baud mismatch (sample at 0.65 bit after
 ;            the edge because of the 3-clk input path; see docs/protocols.md).

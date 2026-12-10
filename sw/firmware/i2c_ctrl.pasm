@@ -22,7 +22,7 @@
 ;            SCL fall), high HALF + any stretching.
 ; Features : WAIT + TMR timeout (stretch), JTAB command dispatch, side-less
 ;            open-drain via PINDIRS, .wrap on the last handler.
-; Cost     : 56 instructions (of 256).
+; Cost     : 77 instructions (of 256).
 .define SCL_HZ 100000
 .define HALF 10
 .define TMO 3000

@@ -16,7 +16,7 @@
 ;            after the target launched it. The chip input path costs 3 clks
 ;            (2 sync flops + output register), so sampling at the B edge would
 ;            read the previous bit at clk/4. Late sampling works at every rate.
-; Cost     : 25 instructions. Limits: one frame per CS assertion; the host
+; Cost     : 22 instructions. Limits: one frame per CS assertion; the host
 ;            pushes right-aligned words (a word must be < 2**FRAME).
 ; Wrap     : .wrap closes the frame loop (PUSH -> PULL) at zero cost.
 .define FRAME 8
