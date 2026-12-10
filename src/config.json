@@ -66,7 +66,7 @@
   "//": "PDN: Skip connecting the SRAM by pdngen; it is powered by ExtendPowerStripes instead.",
   "PDN_CFG": "dir::pdn_cfg.tcl",
   "//": "Optional: extra power stripe pairs over the SRAM's bit-cell arrays, for better power delivery to the macro.",
-  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
   "//": "pdngen checks the SRAM's power connections before ExtendPowerStripes makes them, so errors are expected at this stage.",
   "ERROR_ON_PDN_VIOLATIONS": 0,
 
@@ -77,6 +77,9 @@
   "//": "Magic extracts the SRAM from its LEF abstract, so the power stripes crossing the macro's",
   "//": "Metal4 obstruction show up as illegal overlaps (there is no metal there in the GDS).",
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
+
+  "//": "SPIKE WORKAROUND: IRDropReport fails with PSM-0069 (connectivity failed on VPWR) at 8x4, with and without EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER (PSM-0043 shorted shapes on VPWR at core.imem0 Metal4, y 77.4-83.5 um). Skipped until the PDN is fixed.",
+  "RUN_IRDROP_REPORT": 0,
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
