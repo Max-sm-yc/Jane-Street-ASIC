@@ -1,10 +1,23 @@
 // Throwaway area-estimate skeleton of ONE Polyglot engine (ISA v1.1).
 // Not functionally exact; contains the area-dominant state and datapath.
 // Variants (via -D): ONE_BANK = 1 CRC bank instead of 2; FIFO_DEPTH=2 (default 4).
+// R0 variants: NO_XY (drop the X/Y shifters, which have no ISA instruction),
+// SHARED_SHIFT (one ISR/OSR shifter instance), SHARED_SHIFT_RO (same, right-only funnel
+// shifter with bit-reversal muxes; implies NO_XY), CRC_LEAN (left-justified CRC bank, no width
+// mask/tap mux, one aligner per engine), CRC_NORES (also drop `residue`, informational),
+// DIV_LEAN (one subtract serves compare and update).
+`ifdef SHARED_SHIFT
+`define NO_XY
+`endif
+`ifdef SHARED_SHIFT_RO
+`define NO_XY
+`endif
 `ifndef FIFO_DEPTH
 `define FIFO_DEPTH 4
 `endif
 
+`ifdef CRC_LEAN
+// Left-justified bank: crc/poly/init/xorout/residue live in bits [31:32-width]; tap is always bit 31.
 module crc_bank (
     input clk, input rst,
     input cfg_we, input [2:0] cfg_sel, input [31:0] cfg_data,
@@ -14,6 +27,72 @@ module crc_bank (
     output [31:0] xorout_o, output [31:0] residue_o, output [1:0] ref_o
 );
     reg [5:0] width; reg [31:0] poly, init, xorout, residue; reg refin, refout;
+`ifdef LATCH_CRC
+    // informational: host-written parameters as level-sensitive latches (no enable mux, no reset gate on data path)
+    wire we = cfg_we;
+    always @* if (rst | (we & cfg_sel == 3'd0)) width = rst ? 6'd32 : cfg_data[5:0];
+    always @* if (rst | (we & cfg_sel == 3'd1)) poly = rst ? 32'd0 : cfg_data;
+    always @* if (rst | (we & cfg_sel == 3'd2)) init = rst ? 32'd0 : cfg_data;
+    always @* if (rst | (we & cfg_sel == 3'd3)) xorout = rst ? 32'd0 : cfg_data;
+    always @* if (rst | (we & cfg_sel == 3'd4)) residue = rst ? 32'd0 : cfg_data;
+    always @* if (rst | (we & cfg_sel == 3'd5)) begin refin = rst ? 1'b0 : cfg_data[0]; refout = rst ? 1'b0 : cfg_data[1]; end
+`else
+    always @(posedge clk) begin
+        if (rst) begin
+            width <= 6'd32; poly <= 0; init <= 0; xorout <= 0; residue <= 0;
+            refin <= 0; refout <= 0;
+        end else if (cfg_we) begin
+            case (cfg_sel)
+                3'd0: width <= cfg_data[5:0];
+                3'd1: poly <= cfg_data;
+                3'd2: init <= cfg_data;
+                3'd3: xorout <= cfg_data;
+`ifndef CRC_NORES
+                3'd4: residue <= cfg_data;
+`endif
+                3'd5: begin refin <= cfg_data[0]; refout <= cfg_data[1]; end
+                default: ;
+            endcase
+        end
+    end
+`endif
+    wire fb = crc[31] ^ (bit_in ^ refin);
+    wire [31:0] nxt = {crc[30:0], 1'b0} ^ (fb ? poly : 32'd0);
+    always @(posedge clk) begin
+        if (rst || load_init) crc <= init;
+        else if (step) crc <= nxt;
+    end
+    reg [31:0] rev; integer i;
+    always @* for (i = 0; i < 32; i = i + 1) rev[i] = crc[31-i];
+    assign result = (refout ? rev : crc) ^ xorout;
+`ifdef CRC_NORES
+    assign ok = (crc == 32'd0);
+`else
+    assign ok = (crc == residue);
+`endif
+    assign width_o = width; assign poly_o = poly; assign init_o = init;
+    assign xorout_o = xorout; assign residue_o = residue; assign ref_o = {refout, refin};
+endmodule
+`else
+module crc_bank (
+    input clk, input rst,
+    input cfg_we, input [2:0] cfg_sel, input [31:0] cfg_data,
+    input step, input bit_in, input load_init,
+    output reg [31:0] crc, output ok, output [31:0] result,
+    output [5:0] width_o, output [31:0] poly_o, output [31:0] init_o,
+    output [31:0] xorout_o, output [31:0] residue_o, output [1:0] ref_o
+);
+    reg [5:0] width; reg [31:0] poly, init, xorout, residue; reg refin, refout;
+`ifdef LATCH_CRC
+    // informational: host-written parameters as level-sensitive latches (no enable mux, no reset gate on data path)
+    wire we = cfg_we;
+    always @* if (rst | (we & cfg_sel == 3'd0)) width = rst ? 6'd32 : cfg_data[5:0];
+    always @* if (rst | (we & cfg_sel == 3'd1)) poly = rst ? 32'd0 : cfg_data;
+    always @* if (rst | (we & cfg_sel == 3'd2)) init = rst ? 32'd0 : cfg_data;
+    always @* if (rst | (we & cfg_sel == 3'd3)) xorout = rst ? 32'd0 : cfg_data;
+    always @* if (rst | (we & cfg_sel == 3'd4)) residue = rst ? 32'd0 : cfg_data;
+    always @* if (rst | (we & cfg_sel == 3'd5)) begin refin = rst ? 1'b0 : cfg_data[0]; refout = rst ? 1'b0 : cfg_data[1]; end
+`else
     always @(posedge clk) begin
         if (rst) begin
             width <= 6'd32; poly <= 0; init <= 0; xorout <= 0; residue <= 0;
@@ -30,6 +109,7 @@ module crc_bank (
             endcase
         end
     end
+`endif
     wire [5:0] wm1 = width - 6'd1;
     wire fb = crc[wm1[4:0]] ^ (bit_in ^ refin);
     wire [31:0] mask = (width >= 6'd32) ? 32'hFFFFFFFF : ((32'd1 << width[4:0]) - 32'd1);
@@ -46,6 +126,7 @@ module crc_bank (
     assign width_o = width; assign poly_o = poly; assign init_o = init;
     assign xorout_o = xorout; assign residue_o = residue; assign ref_o = {refout, refin};
 endmodule
+`endif
 
 module fifo32 (
     input clk, input rst, input push, input [31:0] din, input pop,
@@ -58,10 +139,21 @@ module fifo32 (
     assign dout = mem[rp[$clog2(D)-1:0]];
     assign count = cnt;
     wire do_push = push & ~full, do_pop = pop & ~empty;
+`ifdef LATCH_FIFO
+    // informational: storage words as latches, enabled by the write-pointer decode
+    genvar gi;
+    generate for (gi = 0; gi < D; gi = gi + 1) begin : g_mem
+        always @* if (do_push & (wp == gi)) mem[gi] = din;
+    end endgenerate
+`endif
     always @(posedge clk) begin
         if (rst) begin wp <= 0; rp <= 0; cnt <= 0; end
         else begin
-            if (do_push) begin mem[wp[$clog2(D)-1:0]] <= din; wp <= (wp == D-1) ? 2'd0 : wp + 2'd1; end
+            if (do_push) begin
+`ifndef LATCH_FIFO
+                mem[wp[$clog2(D)-1:0]] <= din;
+`endif
+                wp <= (wp == D-1) ? 2'd0 : wp + 2'd1; end
             if (do_pop) rp <= (rp == D-1) ? 2'd0 : rp + 2'd1;
             cnt <= cnt + {2'b0, do_push} - {2'b0, do_pop};
         end
@@ -194,11 +286,20 @@ module engine_skeleton (
     reg [23:0] div_acc;
     wire [23:0] div_per = {div_int_r, div_frac};
     wire [23:0] acc_n = div_acc + 24'd256;
+`ifdef DIV_LEAN
+    wire [24:0] acc_d = {1'b0, acc_n} - {1'b0, div_per};
+    wire tick = ~acc_d[24];
+    always @(posedge clk) begin
+        if (rst) div_acc <= 0;
+        else div_acc <= tick ? acc_d[23:0] : acc_n;
+    end
+`else
     wire tick = (acc_n >= div_per);
     always @(posedge clk) begin
         if (rst) div_acc <= 0;
         else div_acc <= tick ? (acc_n - div_per) : acc_n;
     end
+`endif
     assign div_acc_o = div_acc; assign tick_o = tick;
 
     // ---- source mux & ALU ----
@@ -228,11 +329,30 @@ module engine_skeleton (
             else   begin t = {v, fill} << n; shf = t[63:32]; end
         end
     endfunction
+    wire in_shift_right = cfg_rx[14], out_shift_right = cfg_tx[14];
+`ifndef NO_XY
     wire [31:0] X_sh = shf(X, Y, dir, amt);
     wire [31:0] Y_sh = shf(Y, X, dir, amt);
+`endif
+`ifdef SHARED_SHIFT_RO
+    // one right-only funnel shifter; left shifts bit-reverse the inputs and the result
+    function [31:0] rv(input [31:0] x); integer j; begin for (j = 0; j < 32; j = j + 1) rv[j] = x[31-j]; end endfunction
+    wire sh_in = (op == 5'd2);
+    wire [31:0] sh_v = sh_in ? ISR : OSR;
+    wire [31:0] sh_f = sh_in ? a : 32'd0;
+    wire sh_r = sh_in ? in_shift_right : out_shift_right;
+    wire [63:0] sh_w = sh_r ? {sh_f, sh_v} : {rv(sh_f), rv(sh_v)};
+    wire [63:0] sh_t = sh_w >> amt;
+    wire [31:0] SH = sh_r ? sh_t[31:0] : rv(sh_t[31:0]);
+    wire [31:0] ISR_sh = SH, OSR_sh = SH;
+`elsif SHARED_SHIFT
+    wire sh_in = (op == 5'd2);
+    wire [31:0] SH = shf(sh_in ? ISR : OSR, sh_in ? a : 32'd0, sh_in ? in_shift_right : out_shift_right, amt);
+    wire [31:0] ISR_sh = SH, OSR_sh = SH;
+`else
     wire [31:0] ISR_sh = shf(ISR, a, in_shift_right, amt);
     wire [31:0] OSR_sh = shf(OSR, 32'd0, out_shift_right, amt);
-    wire in_shift_right = cfg_rx[14], out_shift_right = cfg_tx[14];
+`endif
 
     // ---- FIFOs ----
     wire pull_fifo = (op == 5'd7) & ~stall;
@@ -248,15 +368,23 @@ module engine_skeleton (
 
     // ---- CRC banks ----
     wire crc_step = (op == 5'd14) & ~stall;
+`ifdef CRC_LEAN
+    // one aligner per engine: host/CFG data is right-aligned, the banks store left-justified
+    wire [5:0] crc_w = crc_bank_sel ? crcb_width_o : crca_width_o;
+    wire crc_cfg_raw = (cfg_sel[2:0] == 3'd0) | (cfg_sel[2:0] == 3'd5);
+    wire [31:0] crc_cfg_d = crc_cfg_raw ? cfg_data : (cfg_data << (6'd32 - crc_w));
+`else
+    wire [31:0] crc_cfg_d = cfg_data;
+`endif
     wire crc_bit = a[0];
     wire [31:0] crca, crcb, resa, resb; wire oka, okb;
     crc_bank bank_a (.clk(clk), .rst(rst), .cfg_we(cfg_we & cfg_sel[3] & ~crc_bank_sel), .cfg_sel(cfg_sel[2:0]),
-        .cfg_data(cfg_data), .step(crc_step & ~crc_bank_sel), .bit_in(crc_bit), .load_init(instr[26] & crc_step),
+        .cfg_data(crc_cfg_d), .step(crc_step & ~crc_bank_sel), .bit_in(crc_bit), .load_init(instr[26] & crc_step),
         .crc(crca), .ok(oka), .result(resa), .width_o(crca_width_o), .poly_o(crca_poly_o),
         .init_o(crca_init_o), .xorout_o(crca_xorout_o), .residue_o(crca_residue_o), .ref_o(crca_ref_o));
 `ifndef ONE_BANK
     crc_bank bank_b (.clk(clk), .rst(rst), .cfg_we(cfg_we & cfg_sel[3] & crc_bank_sel), .cfg_sel(cfg_sel[2:0]),
-        .cfg_data(cfg_data), .step(crc_step & crc_bank_sel), .bit_in(crc_bit), .load_init(instr[26] & crc_step),
+        .cfg_data(crc_cfg_d), .step(crc_step & crc_bank_sel), .bit_in(crc_bit), .load_init(instr[26] & crc_step),
         .crc(crcb), .ok(okb), .result(resb), .width_o(crcb_width_o), .poly_o(crcb_poly_o),
         .init_o(crcb_init_o), .xorout_o(crcb_xorout_o), .residue_o(crcb_residue_o), .ref_o(crcb_ref_o));
     assign crc_b_o = crcb;
@@ -338,7 +466,9 @@ module engine_skeleton (
                 pc <= jmp_taken ? imm[7:0] : (op == 5'd13) ? jt_pc : pc + 8'd1;
                 side_r <= {11'd0, sidev};
                 case (op)
+`ifndef NO_XY
                     5'd1: begin if (instr[8]) X <= X_sh; else Y <= Y_sh; end   // shifts
+`endif
                     5'd2: begin ISR <= ISR_sh; isr_cnt <= (isr_cnt + amt > 6'd32) ? 6'd32 : isr_cnt + amt; end
                     5'd3: begin OSR <= OSR_sh; osr_cnt <= (osr_cnt + amt > 6'd32) ? 6'd32 : osr_cnt + amt; end
                     5'd4: begin if (dst == 2'd0) X <= alu; else if (dst == 2'd1) Y <= alu;

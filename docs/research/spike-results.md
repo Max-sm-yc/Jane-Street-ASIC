@@ -338,3 +338,56 @@ What the numbers say:
 ### Commits and run data
 - `fp2-spike`: `4fecca8` (Step 1), `1ec7542` (Step 1, `CLOCK_PERIOD` 20, CI green), `0afdf84` (Step 2), `9111495`, `f14b2c1` (3a), `07b9940` (3b). No `Co-Authored-By` trailers.
 - Local run data (not committed): `~/fpwork/keep_s1`, `keep_s2`, `keep_s3a`, `s3b.log`, and the congestion reports in `keep_*/`.
+
+## R0 (lean engine)
+
+Date 2026-12-10. Toolchain as in A4 (yosys 0.71+220, PDK e73adb40, `sg13cmos5l_stdcell_typ_1p20V_25C.lib`). Reproduce with `hw/area/r0.sh` (yosys `synth` **without** `-flatten`, `dfflibmap`, `abc -liberty`, `stat -json`; JSON in `/tmp/r0_*.json`; the table is built by `hw/area/r0_table.py` through the parser in `scripts/area_budget.py`). Source: the A4 skeleton `hw/area/engine_skeleton.v` with new `-D` variants. The method matches FP2: the baseline reproduces the FP2 breakdown (engine own 60.7k, 2 x crc_bank 15.9k, 2 x fifo32 10.6k, line tx/rx 3.8k + 3.5k) and the flat A4 total (121,009 flat vs 120,996 hierarchical).
+
+All areas are um2 per engine, yosys typical corner. "Engine own" is the engine module without its submodules (it holds X/Y/ISR/OSR, config, shifters, ALU, divider, conditions, pin mux). Total = own + 2 x crc_bank + 2 x fifo32 + line_tx + line_rx.
+
+| Variant | Defines | engine own | crc_bank (each) | fifo32 (each) | line tx / rx | Per-engine total | vs base |
+|---|---|---|---|---|---|---|---|
+| base | none | 60,668 | 15,884 | 10,631 | 3,753 / 3,547 | **120,996** | |
+| noxy | `NO_XY` | 56,533 | 15,884 | 10,643 | 3,753 / 3,547 | 116,886 | -4,110 |
+| shift | `SHARED_SHIFT` | 52,884 | 15,884 | 10,643 | 3,753 / 3,547 | 113,237 | -7,759 |
+| shift_ro | `SHARED_SHIFT_RO` | 49,968 | 15,884 | 10,643 | 3,753 / 3,547 | 110,322 | -10,674 |
+| crc_lean | `CRC_LEAN` | 63,710 | 14,834 | 10,643 | 3,753 / 3,527 | 121,944 | +948 |
+| crc_nores | `CRC_LEAN CRC_NORES` | 63,710 | 12,005 | 10,643 | 3,753 / 3,527 | 116,287 | -4,709 |
+| div_lean | `DIV_LEAN` | 60,543 | 15,884 | 10,631 | 3,753 / 3,547 | 120,871 | -125 |
+| fifo2 | `FIFO_DEPTH=2` | 60,668 | 15,884 | 5,443 | 3,753 / 3,547 | 110,622 | -10,374 |
+| latch_crc | `LATCH_CRC` | 60,618 | 10,457 | 10,631 | 3,753 / 3,527 | 110,072 | -10,924 |
+| latch_fifo | `LATCH_FIFO` | 60,788 | 15,884 | 5,591 | 3,753 / 3,527 | 111,018 | -9,978 |
+| **lean** | `SHARED_SHIFT_RO` | 49,968 | 15,884 | 10,643 | 3,753 / 3,547 | **110,322** | -10,674 |
+| lean_f2 | lean + `FIFO_DEPTH=2` | 49,934 | 15,884 | 5,443 | 3,753 / 3,547 | 99,887 | -21,109 |
+| lean_latch | lean + `LATCH_CRC LATCH_FIFO` | 50,115 | 10,388 | 5,591 | 3,753 / 3,527 | 89,353 | -31,643 |
+| lean_f2_latch | lean_f2 + latches | 50,133 | 10,388 | 3,123 | 3,753 / 3,527 | 84,434 | -36,562 |
+
+### What each variant is
+- **noxy.** The A4 skeleton predates ISA v1.1 and has X/Y shifters ("op 1") that no instruction needs: op 1 is WAIT, and the ISA has no shift of X or Y. Removing them is a correction of the baseline, not an optimization. It is its own row so the shifter win is not overstated.
+- **Only one shift per instruction** (isa.md: IN, OUT, JTAB, MOV REV). IN shifts ISR, OUT shifts OSR, JTAB extracts ISR bits, MOV REV is wiring. Autopush runs after the IN and autopull before the OUT, neither is a second shift in the same instruction. So one datapath serves both.
+- **shift.** One shared `shf` instance for ISR and OSR, selected by op. **shift_ro** is one right-only 64-to-32 funnel shifter; left shifts reverse the two inputs and the result (rev, shift right, rev). The reversal costs about 96 mux2 and saves a second direction in the barrel, a net -2.9k over shift.
+- **Not modeled** (the skeleton is a floor, as A4 said): the OUT value extraction (the OUT-left value is the high half of the same funnel result, free; OUT-right is a mask), the IN src and PINS rotate by base, JTAB's ISR field, MOV. Add +10..20 % for them and for the control FSM.
+- **crc_lean** (left-justified CRC banks: tap fixed at bit 31, no width mask, no 32:1 tap mux): bank -1,050 each, but host/CFG data is right-aligned, so one per-engine aligner (a 32-bit barrel left shifter on the bank config write path, +3,050) is needed. Net **+948**, a loss. It also changes host.md (raw upper bits above `width` are no longer read back as written; `width` must be written before the other CRC registers; IN CRC and the readback need re-alignment). Rejected.
+- **crc_nores** (informational, residue removed so CRC_OK is `crc == 0`): bank -2,829 each vs crc_lean. `residue` is any-poly (CRC_OK compares to a host-chosen residue; CRC32 and CRC16-USB need different non-zero residues) and cannot be derived, so it stays. Not recommended.
+- The CRC premise "bit-serial vs the current one" does not apply: the existing bank is already bit-serial (one bit per `step`). The only structural alternative is the left-justified form above.
+- **div_lean** (one subtract for both the compare and the update): -125, noise. Not worth a spec risk.
+- **fifo2.** FIFO depth 2 vs 4: -5.2k per FIFO, -10.4k per engine (measured only; the depth ruling is unchanged, and `fifo_depth` stays a build-time parameter).
+- **latch_crc / latch_fifo** (informational upper bound, **not recommended without a dedicated spike**): the 168 flops of each CRC bank (all the host-written parameters) and the FIFO storage words as level-sensitive latches `dlhq_1` (30.8 um2) or `dlhrq_1` (27.2 um2) instead of `dfrbpq_1` (49.0 um2) plus an enable mux. The lib has no enable flop, so each flop bit costs about 49 + 18 (mux2) + 6 (reset gate); a latch bit about 27-31. The cost is timing and test risk: yosys maps them (`dfflibmap` finds dlhq, dlhrq), but STA of latch loops and clock-gating, the gate-level cocotb flow, the Verilator co-sim (latches need the enable race handled) and precheck have not been exercised on this flow.
+
+### Per-engine total vs the budgets (≤130k at N=2, ≤90k at N=3)
+The skeleton is a floor: +10..20 % for the unmodeled logic is likely (see Caveats in A4), so compare `total x 1.15` to the budget.
+
+| Variant | Total | x1.15 | N=2 (≤130k) | N=3 (≤90k) |
+|---|---|---|---|---|
+| base | 120,996 | 139k | over | over |
+| lean | 110,322 | 127k | fits, 3k margin | over |
+| lean_f2 | 99,887 | 115k | fits, 15k margin | over |
+| lean_latch | 89,353 | 103k | fits | over by 13k |
+| lean_f2_latch | 84,434 | 97k | fits | over by 7k |
+
+### Recommendation (which structures the RTL must use)
+1. **One shared right-only funnel shifter** for IN/OUT and the JTAB field (reverse-in, shift, reverse-out, with a direction mux). No X/Y shifter exists. This is the cheapest ISA-exact structure: -10.7k per engine. Required.
+2. **CRC banks: keep the current structure** (width, poly, init, xorout, residue, refin, refout per bank, right-aligned, raw readback). Do not left-justify (it loses to its aligner), do not drop residue. Registers are host-read, so none can go.
+3. **FIFO depth stays a build parameter, default 4** as ruled. Depth 2 is the reserve lever (-10.4k per engine) if a post-R3 budget check goes over.
+4. **N=2 baseline fits with lean (shared shifter) alone, with 3k margin on the +15 % estimate and 15k at depth 2.** The N=3 budget (≤90k) is **not reachable** with these structural cuts: even lean + depth 2 + latch storage totals 84-89k, or 97-103k with the +15 % growth. N=3 stays a stretch that needs a further spike (latch storage, shared CRC datapath) after the vertical slice. This is for the PM/judge, not decided here.
+5. Config storage as latches is the only large untapped lever (-20.9k per engine for CRC plus FIFO storage), with timing/test risk; propose a 1-day spike after R7, tracked in the risk register.
