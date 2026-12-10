@@ -34,12 +34,17 @@ This matches the TT UART convention: RX = `ui_in[3]` = P11, TX = `uo_out[4]` = P
 
 Every host operation (`ctrl`, `exec`, TX push, RX pop, IMEM write and, in P7c, config writes) is queued and applied at the END of clk k, in this fixed order:
 1. IMEM writes
-2. FIFO ops (call order)
-3. EXEC
-4. CTRL (restart, run, halt, step)
+2. Ring and `rx_dest` configuration (P7b)
+3. FIFO ops (call order)
+4. EXEC
+5. CTRL (restart, run, halt, step)
 
 Engines see the effect in clk k+1, so an EXEC and a CTRL issued in the same clk act on the same next clk. Several CTRL writes in one clk have their masks OR'd. IMEM write addresses are 8 bits (taken mod 256). The `Chip` back-door helpers follow the same rule.
 
 ## Output-only pins at power-up
 
 P13-P15 (`uo_out[3..5]`) drive 0 until firmware sets OE (SET PINDIRS or line TX enable). A UART TX on P14 therefore idles low until the engine is initialized; the firmware init sequence must set the pin high first (SET PINS 1 before, or together with, SET PINDIRS) so the line never glitches low after enable.
+
+## DMEM access and rings (P7b; registers in P7c)
+
+DMEM (512 x 32) is shared by TDM: `slot = cycle mod (N+1)`; slots `0..N-1` are the engines', slot `N` is the host's. The host reaches DMEM only in the host slot, one word per host slot (15 Mwords/s at N=3, 60 MHz). Host TX pushes and RX pops on an engine with an enabled ring wait in a 4-entry FIFO request queue (`hostq`) and are served one per host slot, so a host push is visible in the ring 1 to N+1 clks after the op is applied. A full queue drops the request (push: `host_ovf`, pop: `host_unf`). Ring pointers, `rx_dest` and the queue are in the snapshot. Back-door helpers: `Chip.set_ring`, `Chip.set_rx_dest`, `Chip.dmem_dump`. Full rules in `docs/isa.md` ("DMEM, rings and chaining").

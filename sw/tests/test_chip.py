@@ -38,7 +38,9 @@ def test_reset_snapshot_contract(n):
     c = Chip(n_engines=n)
     s = c.snapshot()
     assert set(s) == {"cycle", "flags", "wr_err", "host_ovf", "host_unf", "running",
-                      "sync_ui", "sync_uio", "engines"}
+                      "sync_ui", "sync_uio", "engines",
+                      "slot", "rings", "rx_dest", "slot_prio", "dmem_rd_pend",
+                      "dmem_wr", "hostq"}
     assert s["cycle"] == 0 and s["flags"] == 0 and s["running"] == 0
     assert not s["wr_err"] and s["host_ovf"] == (False,) * n and s["host_unf"] == (False,) * n
     assert len(s["engines"]) == n and s["sync_ui"] == (0, 0) and s["sync_uio"] == (0, 0)

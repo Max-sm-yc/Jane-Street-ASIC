@@ -13,6 +13,7 @@ reaches the same state through the host interface.
 
 from __future__ import annotations
 
+from .dmem import DMEM_WORDS, Dmem
 from .engine import Engine, EngineConfig
 from .isa import IMEM_DEPTH
 
@@ -25,7 +26,8 @@ _P_OUT_ONLY = 0xE000  # P13-P15 = uo_out[3..5]: reads return the driven value
 class Chip:
     def __init__(self, cfgs: list[EngineConfig] | None = None,
                  imems: list[list[int]] | None = None,
-                 n_engines: int = 2, f_clk: int = F_CLK_DEFAULT):
+                 n_engines: int = 2, f_clk: int = F_CLK_DEFAULT,
+                 dmem_words: int = DMEM_WORDS):
         if not 1 <= n_engines <= MAX_ENGINES:
             raise ValueError("n_engines must be 1..4")
         cfgs = list(cfgs) if cfgs is not None else []
@@ -34,6 +36,7 @@ class Chip:
             raise ValueError("more configs/imems than engines")
         self.n = n_engines
         self.f_clk = f_clk
+        self.dmem_words = dmem_words
         cfgs += [EngineConfig() for _ in range(n_engines - len(cfgs))]
         imems += [[] for _ in range(n_engines - len(imems))]
         self.engines = [Engine(c, m, running=False) for c, m in zip(cfgs, imems)]
@@ -53,6 +56,8 @@ class Chip:
         self._q_imem: list[tuple[int, int, int]] = []
         self._q_fifo: list[tuple[str, int, int]] = []
         self._q_exec: list[tuple[int, int]] = []
+        self._q_cfg: list[tuple] = []
+        self.dmem = Dmem(self, self.dmem_words)
         self._ctrl = [0, 0, 0, 0]  # run, halt, step, restart (OR-accumulated)
         self._val, self._oe = self._merge()
 
@@ -103,6 +108,7 @@ class Chip:
         self._sync_ui = [ui_in, self._sync_ui[0]]
         self._sync_uio = [uio_in, self._sync_uio[0]]
         self._val, self._oe = self._merge()
+        self.dmem.serve(self.cycle)
         self._apply_host()
         self.cycle += 1
         return self.uo_out, self.uio_out, self.uio_oe
@@ -124,13 +130,24 @@ class Chip:
                 self.wr_err = True
             else:
                 e.imem[addr % IMEM_DEPTH] = word & 0xFFFFFFFF
+        for cfg in self._q_cfg:
+            if cfg[0] == "ring":
+                self.dmem.set_ring(*cfg[1:])
+            else:
+                self.dmem.rx_dest[cfg[1]] = cfg[2]
         for op, engine, word in self._q_fifo:
             e = self.engines[engine]
             if op == "push":
-                if len(e.tx_fifo) >= e.cfg.fifo_depth:
+                if self.dmem.tx[engine].enabled:  # served in the host slot
+                    if not self.dmem.enqueue(("push", engine, word & 0xFFFFFFFF)):
+                        self.host_ovf[engine] = True
+                elif not self.dmem.tx_room(engine):
                     self.host_ovf[engine] = True
                 else:
                     e.tx_fifo.append(word & 0xFFFFFFFF)
+            elif self.dmem.rx[engine].enabled:
+                if not self.dmem.enqueue(("pop", engine)):
+                    self.host_unf[engine] = True
             elif e.rx_fifo:
                 e.rx_fifo.popleft()
             else:
@@ -138,13 +155,14 @@ class Chip:
         for engine, word in self._q_exec:
             if not self.engines[engine].inject(word):
                 self.wr_err = True
-        self._q_imem, self._q_fifo, self._q_exec = [], [], []
+        self._q_imem, self._q_fifo, self._q_exec, self._q_cfg = [], [], [], []
         run, halt, step, restart = self._ctrl
         self._ctrl = [0, 0, 0, 0]
         for k, e in enumerate(self.engines):
             b = 1 << k
             if restart & b:
                 e.restart()
+                self.dmem.drop_inflight(k)
             if run & b:
                 e.running = True
             if halt & b:
@@ -162,17 +180,34 @@ class Chip:
         engine runs when the write is applied."""
         self._q_imem.append((engine, addr, word))
 
+    def set_ring(self, engine: int, kind: str, base: int, size: int) -> None:
+        """Back door (P7c: registers). kind 'tx' or 'rx'; size 0 disables.
+        Resets head, tail and count. Applied with the host ops (after IMEM)."""
+        self.dmem.check_ring(engine, kind, base, size)
+        self._q_cfg.append(("ring", engine, kind, base, size))
+
+    def set_rx_dest(self, engine: int, dest: int) -> None:
+        """0xF = normal; j = chain this engine's RX words to engine j's TX path."""
+        self.dmem.check_dest(engine, dest)
+        self._q_cfg.append(("dest", engine, dest))
+
+    def dmem_dump(self) -> list[int]:
+        return self.dmem.dump()
+
     def push_tx(self, engine: int, word: int) -> None:
-        """Host TX push. Full TX FIFO at apply time: word dropped, sticky
-        host_ovf[engine]."""
+        """Host TX push. With a TX ring: queued for the host DMEM slot (one word
+        per host slot); a full ring drops the word and sets host_ovf when served.
+        Without: full TX FIFO at apply time drops the word, sticky host_ovf."""
         self._q_fifo.append(("push", engine, word))
 
     def pop_rx(self, engine: int) -> int:
-        """Host RX pop. Returns the word at the head of the RX FIFO as seen at
-        call time (after earlier queued pops), 0 if empty; the pop itself and
+        """Host RX pop (RX ring if enabled, else FIFO). Returns the word at the
+        head of the RX ring/FIFO as seen at call time (after earlier queued pops), 0 if empty; the pop itself and
         the sticky host_unf[engine] happen when applied."""
         k = sum(1 for op, e, _ in self._q_fifo if op == "pop" and e == engine)
         self._q_fifo.append(("pop", engine, 0))
+        if self.dmem.rx[engine].enabled:  # ring: peek DMEM, pop happens in the host slot
+            return self.dmem.peek(engine, k + self.dmem.queued_pops(engine))
         fifo = self.engines[engine].rx_fifo
         return fifo[k] if k < len(fifo) else 0
 
@@ -184,4 +219,5 @@ class Chip:
             running=sum(1 << k for k, e in enumerate(self.engines) if e.running),
             sync_ui=tuple(self._sync_ui), sync_uio=tuple(self._sync_uio),
             engines=[e.snapshot() for e in self.engines],
+            **self.dmem.snapshot(),
         )
