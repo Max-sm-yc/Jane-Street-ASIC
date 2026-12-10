@@ -1,8 +1,9 @@
-// Sim-only top for the lockstep harness (test/lockstep). Wraps polyglot_core (the whole design behind the thin
+// Sim-only top for the lockstep harness (test/lockstep). Wraps polyglot_chip (the whole design behind the thin
 // polyglot_top tie-off; sim IMEM models from rtl/sim/) and exposes one named port per implemented
 // Chip.snapshot() key (generated list: dbg_ports.svh, widen it in polyglot.gen_hw DBG_*), plus the back door
 // (dbg_run..dbg_cfg_wdata) and clear_o. Keys the RTL does not implement are absent: they are listed in
 // test/lockstep/unimplemented_keys.txt and skipped, loudly, by the harness. Not part of any synthesis flow.
+// Build with +define+POLYGLOT_SIM (the chip's back-door ports exist only then).
 module polyglot_dbg (
     input  logic        clk,
     input  logic        rst_n,
@@ -23,7 +24,7 @@ module polyglot_dbg (
   logic       clear;
   logic [31:0] cycle_q;
 
-  polyglot_core #(.N_ENGINES(2)) u_core (
+  polyglot_chip #(.N_ENGINES(2)) u_core (
       .clk(clk), .rst_n(rst_n), .ena(1'b1), .ui_in(ui_in), .uo_out(uo_out), .uio_in(uio_in),
       .uio_out(uio_out), .uio_oe(uio_oe), .dbg_run(dbg_run), .dbg_halt(dbg_halt),
       .dbg_step(dbg_step), .dbg_restart(dbg_restart), .dbg_cfg_we(dbg_cfg_we),
@@ -39,6 +40,7 @@ module polyglot_dbg (
   end
 
   assign cycle      = cycle_q;
+  assign wr_err     = u_core.u_chip.wr_err_q;
   assign flags      = u_core.u_chip.irq_flags;
   assign running    = u_core.u_chip.e_running;
   assign sync_ui_0  = u_core.u_chip.u_sync_ui.s1;

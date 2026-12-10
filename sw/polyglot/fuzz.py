@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from hypothesis import strategies as st
 
+from . import regmap
 from .engine import EngineConfig
 from .isa import IMEM_DEPTH, Cond, Instr, MovReg, Op, encode
 
@@ -66,3 +67,13 @@ def configs(draw) -> EngineConfig:
     return EngineConfig(div_int=div_int, div_frac=div_frac, wrap_en=wrap_en,
                         wrap_bottom=draw(st.one_of(small, st.integers(0, 255))),
                         wrap_top=draw(st.one_of(small, st.integers(0, 255), st.just(255))))
+
+
+@st.composite
+def reg_writes(draw) -> tuple[str, int]:
+    """A legal host write to one of the config registers the RTL implements (R2: DIV and WRAP): the packed
+    register word of a drawn config, so it is always accepted by a halted engine."""
+    reg = draw(st.sampled_from(["DIV", "WRAP"]))
+    cfg = draw(configs())
+    return reg, regmap.pack(cfg, regmap.SIMPLE[regmap.E_REGS[reg]])
+

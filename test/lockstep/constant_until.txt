@@ -1,0 +1,12 @@
+# Implemented debug keys that are legitimately constant in the lockstep runs, and the R-task that first makes
+# them change. harness.coverage_gaps() fails the test session if an implemented key never changes value and is
+# not listed here, or if a listed pattern's keys do change (stale entry: delete it).
+# pattern            task
+flags                R4     # IRQ flags: IRQ instructions
+e*_pins_out          R3     # SET/OUT PINS
+e*_pins_oe           R3     # SET/OUT PINDIRS
+e*_irq_set           R4     # IRQ set
+e*_irq_clr           R4     # IRQ clear
+out_uo               R5     # pinmux: IRQ_OUT, output-only pins, SPI MISO
+out_uio              R5     # pinmux output merge
+out_uio_oe           R5     # pinmux output merge

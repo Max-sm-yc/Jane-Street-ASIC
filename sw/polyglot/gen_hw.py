@@ -176,13 +176,14 @@ def render_pkg() -> str:
 # drift; DBG_* below say which keys the RTL implements so far (each RTL task widens them).
 # ---------------------------------------------------------------------------------------------------
 DBG_N = 2
+MAX_DBG_WIDTH = 64  # vproc dumps each key as one uint64
 DBG_PORTS_PATH = ROOT / "rtl" / "sim" / "dbg_ports.svh"
 DBG_MAP_PATH = ROOT / "test" / "lockstep" / "dbg_map.h"
 DBG_UNIMPL_PATH = ROOT / "test" / "lockstep" / "unimplemented_keys.txt"
 # variable-length containers: flattened to one `<key>_n` count (content check arrives with the RTL)
 _VARIABLE = {"tx_fifo", "rx_fifo", "ltx_buf", "lrx_buf", "hostq", "host_rq", "host_rq_ok", "hdr"}
 # implemented debug signals: flattened key -> width in bits (engine keys are prefixed e<k>_)
-DBG_GLOBAL = {"cycle": 32, "flags": 8, "running": DBG_N, "sync_ui_0": 8, "sync_ui_1": 8}
+DBG_GLOBAL = {"cycle": 32, "wr_err": 1, "flags": 8, "running": DBG_N, "sync_ui_0": 8, "sync_ui_1": 8}
 DBG_ENGINE = {"pc": 8, "delay_left": 5, "acc": 24, "pins_out": 16, "pins_oe": 16, "irq_set": 8,
               "irq_clr": 8, "running": 1, "div_int": 16, "div_frac": 8, "step_pend": 1}
 # chip outputs after each clk (not snapshot keys; the harness takes them from Chip.uo_out etc.)
@@ -200,12 +201,12 @@ def _flat(prefix: str, key: str, v, out: dict) -> None:
         for i, x in enumerate(v):
             _flat(f"{name}_", str(i), x, out)
     else:
-        out[name] = -1 if v is None else int(v)
+        out[name] = None if v is None else int(v)   # None stays None: the harness refuses it for an RTL key
 
 
-def flatten_snapshot(snap: dict) -> dict[str, int]:
+def flatten_snapshot(snap: dict) -> dict[str, int | None]:
     """Chip.snapshot() -> flat {name: int}. Engine keys become e<k>_<key>, dicts <key>_<sub>, fixed
-    tuples <key>_<i>, variable containers (FIFOs, queues) <key>_n (their length); bools and None are ints."""
+    tuples <key>_<i>, variable containers (FIFOs, queues) <key>_n (their length); bools are ints, None stays None."""
     out: dict[str, int] = {}
     for k, v in snap.items():
         if k == "engines":
@@ -227,6 +228,8 @@ def dbg_implemented(n: int = DBG_N) -> dict[str, int]:
     for e in range(n):
         d.update({f"e{e}_{k}": w for k, w in DBG_ENGINE.items()})
     d.update(DBG_OUT)
+    wide = {k: w for k, w in d.items() if not 1 <= w <= MAX_DBG_WIDTH}
+    assert not wide, f"debug keys wider than {MAX_DBG_WIDTH} bits (split them): {wide}"
     return d
 
 

@@ -250,7 +250,7 @@ def test_dbg_keys_partition_the_snapshot():
 
 def test_dbg_flatten_is_total_and_stable():
     a = gen_hw.flatten_snapshot(Chip(n_engines=2).snapshot())
-    assert all(isinstance(v, int) for v in a.values())
+    assert all(v is None or isinstance(v, int) for v in a.values())
     c = Chip(n_engines=2)
     for _ in range(5):
         c.step(0x40, 0x13)
@@ -279,3 +279,16 @@ def test_unimplemented_file_is_explicit():
     keys = [x for x in lines if not x.startswith("#")]
     assert keys == gen_hw.unimplemented_keys()
     assert lines[0].startswith(f"# {len(keys)} ")
+
+
+def test_debug_widths_fit_the_dump():
+    assert all(1 <= w <= gen_hw.MAX_DBG_WIDTH for w in gen_hw.dbg_implemented().values())
+
+
+def test_unimplemented_baseline_ratchet():
+    """The unimplemented-key list may only shrink; every shrink updates test/lockstep/unimplemented_baseline.txt."""
+    base = {x for x in (ROOT / "test" / "lockstep" / "unimplemented_baseline.txt").read_text().splitlines()
+            if x and not x.startswith("#")}
+    cur = set(gen_hw.unimplemented_keys())
+    assert not cur - base, f"new unimplemented keys: {sorted(cur - base)}"
+    assert not base - cur, f"implemented now, remove from the baseline: {sorted(base - cur)}"

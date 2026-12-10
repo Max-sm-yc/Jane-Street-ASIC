@@ -6,12 +6,21 @@ jobs:
     env:
       PDK_ROOT: ${{ github.workspace }}/pdk
       PDK_HASH: e73adb4045731ddec21634146d536380057f6a26
+      # Tool pins (the lint/lockstep results are only comparable to local runs with these exact versions)
+      OSS_CAD_DATE: "2026-12-09"
+      VERILATOR_PIN: "Verilator 5.055 devel rev v5.054-582-g3b026d650"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          version: ${{ env.OSS_CAD_DATE }}
+      - name: Verilator version is the pinned one
+        run: |
+          verilator --version
+          verilator --version | grep -F "$VERILATOR_PIN"
       - name: Install python deps
         run: pip install -e "sw[dev]" ciel
       - name: Generated files are fresh (isa_pkg.sv, docs/isa.md tables)
@@ -22,9 +31,8 @@ jobs:
         run: cd sw && python -m pytest -q tests/test_gen_hw.py tests/test_area_budget.py
       - name: Verilator lint (-Wall)
         run: |
-          verilator --version
           verilator --lint-only -Wall --top-module polyglot_top rtl/isa_pkg.sv $(ls rtl/*.sv | grep -v isa_pkg) rtl/stubs/*.sv
-          verilator --lint-only -Wall --top-module polyglot_dbg -Irtl/sim rtl/isa_pkg.sv $(ls rtl/*.sv | grep -v isa_pkg) rtl/sim/*.sv
+          verilator --lint-only -Wall -DPOLYGLOT_SIM --top-module polyglot_dbg -Irtl/sim rtl/isa_pkg.sv $(ls rtl/*.sv | grep -v isa_pkg) rtl/sim/*.sv
       - name: Fetch IHP sg13cmos5l PDK (pinned like the precheck)
         run: |
           ciel enable --pdk-family ihp-sg13 --pdk-root "$PDK_ROOT" "$PDK_HASH"
@@ -33,24 +41,34 @@ jobs:
         run: |
           yosys -V
           scripts/rtl_synth.sh "$RUNNER_TEMP/rtl_stat.json"
+      - name: Sim back door costs nothing in silicon (cells identical with and without POLYGLOT_SIM)
+        run: scripts/check_no_dbg.sh
       - name: Area budget (engine <=130k at N=2, shared <=60k; empty shells skipped)
         run: python3 scripts/area_budget.py "$RUNNER_TEMP/rtl_stat.json" --n 2
 
   lockstep:
     runs-on: ubuntu-24.04
+    needs: rtl
+    env:
+      OSS_CAD_DATE: "2026-12-09"
+      VERILATOR_PIN: "Verilator 5.055 devel rev v5.054-582-g3b026d650"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Verilator (apt, 5.020 on ubuntu-24.04)
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          version: ${{ env.OSS_CAD_DATE }}
+      - name: Verilator version is the pinned one
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends verilator g++ make
           verilator --version
+          verilator --version | grep -F "$VERILATOR_PIN"
       - name: Install python deps
         run: pip install -e "sw[dev]"
+      - name: Generated files are fresh (gen_hw --check)
+        run: cd sw && python -m polyglot.gen_hw --check
       - name: Build the Verilator process (make -j2)
         run: make -C test/lockstep
-      - name: Lockstep co-sim vs the golden model (Hypothesis ci profile)
+      - name: Lockstep co-sim vs the golden model (Hypothesis ci profile, derandomized)
         run: HYPOTHESIS_PROFILE=ci python -m pytest -q test/lockstep

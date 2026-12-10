@@ -8,6 +8,19 @@ module chip #(
     parameter int N_ENGINES = 2
 ) (
     input  logic                       clk,
+`ifdef POLYGLOT_SIM
+    // sim-only back door (POLYGLOT_SIM; absent from the synthesized chip): host ctrl masks and one engine
+    // config register write, each applied on the clk edge they are driven in; OR'd with / muxed over the
+    // SPI+regmap path (R6)
+    input  logic [N_ENGINES-1:0]       dbg_run,
+    input  logic [N_ENGINES-1:0]       dbg_halt,
+    input  logic [N_ENGINES-1:0]       dbg_step,
+    input  logic [N_ENGINES-1:0]       dbg_restart,
+    input  logic                       dbg_cfg_we,
+    input  logic [1:0]                 dbg_cfg_eng,
+    input  logic [7:0]                 dbg_cfg_addr,
+    input  logic [31:0]                dbg_cfg_wdata,
+`endif
     input  logic                       clear,
     input  logic [7:0]                 ui_in,
     output logic [7:0]                 uo_out,
@@ -22,19 +35,24 @@ module chip #(
     output logic                       dmem_we,
     output logic [8:0]                 dmem_addr,
     output logic [31:0]                dmem_wdata,
-    input  logic [31:0]                dmem_q,
-    // sim-only back door (tied 0 in polyglot_top): host ctrl masks and one engine config register write,
-    // each applied on the clk edge they are driven in; OR'd with / muxed over the SPI+regmap path (R6)
-    input  logic [N_ENGINES-1:0]       dbg_run,
-    input  logic [N_ENGINES-1:0]       dbg_halt,
-    input  logic [N_ENGINES-1:0]       dbg_step,
-    input  logic [N_ENGINES-1:0]       dbg_restart,
-    input  logic                       dbg_cfg_we,
-    input  logic [1:0]                 dbg_cfg_eng,
-    input  logic [7:0]                 dbg_cfg_addr,
-    input  logic [31:0]                dbg_cfg_wdata
+    input  logic [31:0]                dmem_q
 );
   localparam int N = N_ENGINES;
+
+  // host back door as seen by the engines: the debug ports in sim, constant 0 otherwise
+  logic [N-1:0] h_run, h_halt, h_step, h_restart;
+  logic         h_cfg_we;
+  logic [1:0]   h_cfg_eng;
+  logic [7:0]   h_cfg_addr;
+  logic [31:0]  h_cfg_wdata;
+  logic         wr_err_q;
+`ifdef POLYGLOT_SIM
+  assign {h_run, h_halt, h_step, h_restart} = {dbg_run, dbg_halt, dbg_step, dbg_restart};
+  assign {h_cfg_we, h_cfg_eng, h_cfg_addr, h_cfg_wdata} = {dbg_cfg_we, dbg_cfg_eng, dbg_cfg_addr, dbg_cfg_wdata};
+`else
+  assign {h_run, h_halt, h_step, h_restart} = '0;
+  assign {h_cfg_we, h_cfg_eng, h_cfg_addr, h_cfg_wdata} = '0;
+`endif
 
   logic [15:0]    pin_in_raw, pin_in_s;
   logic [7:0]     ui_in_s;
@@ -71,11 +89,11 @@ module chip #(
         .clk(clk), .clear(clear), .pins_in(pin_in_s), .pins_out(eng_out[e*16+:16]),
         .pins_oe(eng_oe[e*16+:16]), .irq_in(irq_flags), .irq_set(e_irq_set[e*8+:8]), .irq_clr(e_irq_clr[e*8+:8]),
         .imem_addr(imem_addr[e*isa_pkg::ISA_IMEM_AW+:isa_pkg::ISA_IMEM_AW]), .imem_q(imem_q[e*32+:32]),
-        .cfg_we(e_cfg_we[e] | (dbg_cfg_we & (dbg_cfg_eng == 2'(e)))),
-        .cfg_addr(dbg_cfg_we ? dbg_cfg_addr : cfg_addr),
-        .cfg_wdata(dbg_cfg_we ? dbg_cfg_wdata : cfg_wdata),
-        .cfg_rdata(e_cfg_rdata[e*32+:32]), .cfg_err(e_cfg_err[e]), .host_run(dbg_run[e]),
-        .host_halt(dbg_halt[e]), .host_step(dbg_step[e]), .host_restart(dbg_restart[e]),
+        .cfg_we(e_cfg_we[e] | (h_cfg_we & (h_cfg_eng == 2'(e)))),
+        .cfg_addr(h_cfg_we ? h_cfg_addr : cfg_addr),
+        .cfg_wdata(h_cfg_we ? h_cfg_wdata : cfg_wdata),
+        .cfg_rdata(e_cfg_rdata[e*32+:32]), .cfg_err(e_cfg_err[e]), .host_run(h_run[e]),
+        .host_halt(h_halt[e]), .host_step(h_step[e]), .host_restart(h_restart[e]),
         .host_exec_valid(1'b0),
         .host_exec_word('0), .host_tx_push(1'b0), .host_tx_din('0), .host_rx_pop(1'b0),
         .host_rx_dout(e_rx_dout[e*32+:32]), .host_rx_empty(e_rx_empty[e]), .host_tx_full(e_tx_full[e]), .running(e_running[e]),
@@ -106,8 +124,14 @@ module chip #(
       .ram_we(dmem_we), .ram_addr(dmem_addr), .ram_wdata(dmem_wdata), .ram_q(dmem_q));
 
   assign irq_flags = '0;
+  // sticky write-error flag (model Chip.wr_err): a config write refused by a running engine. Cleared by reset
+  // only until the ERR_FLAGS W1C register arrives (R6).
+  always_ff @(posedge clk) begin
+    if (clear)             wr_err_q <= 1'b0;
+    else if (|e_cfg_err)   wr_err_q <= 1'b1;
+  end
   assign uo_out    = {miso, 1'b0, uo_pins, 3'b000};
-  wire unused_ok = &{1'b0, ui_in_s[4:0], irq_out_mask, e_ovf, op_valid, op_cmd, op_eng, op_addr,
+  wire unused_ok = &{1'b0, wr_err_q, ui_in_s[4:0], irq_out_mask, e_ovf, op_valid, op_cmd, op_eng, op_addr,
                      op_wdata, ctrl_we, ctrl_val, irq_flags_clr, rd_req, spi_wr_err, rm_wr_err,
                      e_irq_set, e_irq_clr, e_rx_dout, e_rx_empty, e_tx_full};
 endmodule

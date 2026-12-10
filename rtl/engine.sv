@@ -65,53 +65,79 @@ module engine #(
   logic [$clog2(FIFO_DEPTH+1)-1:0] txf_count, rxf_count;
 
   // ---- R2 logic ---------------------------------------------------------------------------------
-  logic        running_q, step_pend_q, wrap_en_q;
-  logic [15:0] div_int_q;
-  logic [7:0]  div_frac_q, wrap_bottom_q, wrap_top_q;
-  logic [4:0]  delay_left_q;
-  logic        running_n, go, execute, is_jmp;
-  logic [4:0]  i_op, i_cond, i_delay;
-  logic [7:0]  i_target;
+  localparam int AW = isa_pkg::ISA_IMEM_AW;
+  localparam int DW = isa_pkg::ISA_DELAY_W;
+
+  // the register fields and the instruction fields must fit the widths used below
+  if (isa_pkg::F_JMP_TARGET_W < AW) begin : g_chk_target
+    $error("JMP target field is narrower than the IMEM address");
+  end
+  if (isa_pkg::REG_E_WRAP_WRAP_BOTTOM_W != AW || isa_pkg::REG_E_WRAP_WRAP_TOP_W != AW) begin : g_chk_wrap
+    $error("WRAP register fields must be IMEM-address wide");
+  end
+  if (isa_pkg::REG_E_DIV_DIV_INT_W != 16 || isa_pkg::REG_E_DIV_DIV_FRAC_W != 8) begin : g_chk_div
+    $error("divider is built for a 16.8 period");
+  end
+
+  logic          running_q, step_pend_q, wrap_en_q;
+  logic [isa_pkg::REG_E_DIV_DIV_INT_W-1:0]  div_int_q;
+  logic [isa_pkg::REG_E_DIV_DIV_FRAC_W-1:0] div_frac_q;
+  logic [AW-1:0] wrap_bottom_q, wrap_top_q;
+  logic [DW-1:0] delay_left_q;
+  logic          running_n, go, execute, is_jmp, cfg_ok, div_wr_chg;
+  logic [isa_pkg::ISA_OP_W-1:0]     i_op;
+  logic [isa_pkg::F_JMP_COND_W-1:0] i_cond;
+  logic [DW-1:0] i_delay;
+  logic [AW-1:0] i_target;
 
   assign i_op     = f_instr[isa_pkg::ISA_OP_LSB+:isa_pkg::ISA_OP_W];
   assign i_delay  = f_instr[isa_pkg::ISA_DELAY_LSB+:isa_pkg::ISA_DELAY_W];
   assign i_cond   = f_instr[isa_pkg::F_JMP_COND_LSB+:isa_pkg::F_JMP_COND_W];
-  assign i_target = f_instr[isa_pkg::F_JMP_TARGET_LSB+:8];
+  assign i_target = f_instr[isa_pkg::F_JMP_TARGET_LSB+:AW];
   assign is_jmp   = (i_op == isa_pkg::OP_JMP) && (i_cond == isa_pkg::COND_ALWAYS);
 
-  // host ctrl order (Chip._apply_host): restart, run, halt (wins over run), step (only if halted after that)
-  assign running_n = host_halt ? 1'b0 : host_run ? 1'b1 : running_q;
+  // host ctrl order (Chip._apply_host): config writes, then restart, run, halt (wins over run), step (only if
+  // halted after that). A config write is accepted only while the engine is halted (state before this clk's
+  // ctrl); a refused write raises cfg_err, which the chip latches into the sticky wr_err.
+  assign cfg_ok     = cfg_we && !running_q;
+  assign cfg_err    = cfg_we && running_q;
+  assign running_n  = host_halt ? 1'b0 : host_run ? 1'b1 : running_q;
+  // a changed DIV register re-creates the divider in the model (Engine.reconfigure): acc back to 0
+  assign div_wr_chg = cfg_ok && cfg_addr == isa_pkg::REG_E_DIV_OFF &&
+                      cfg_wdata[isa_pkg::REG_E_DIV_DIV_FRAC_LSB+:isa_pkg::REG_E_DIV_DIV_FRAC_W] != div_frac_q ||
+                      cfg_ok && cfg_addr == isa_pkg::REG_E_DIV_OFF &&
+                      cfg_wdata[isa_pkg::REG_E_DIV_DIV_INT_LSB+:isa_pkg::REG_E_DIV_DIV_INT_W] != div_int_q;
   // a tick: the divider's while running, the pending host step while halted (divider bypassed)
   assign go      = running_q ? tick : step_pend_q;
-  assign execute = go && (delay_left_q == 5'd0);
+  assign execute = go && (delay_left_q == '0);
 
   always_ff @(posedge clk) begin
     if (clear) begin
       running_q     <= 1'b0;
       step_pend_q   <= 1'b0;
       delay_left_q  <= '0;
-      div_int_q     <= isa_pkg::REG_E_DIV_RST[15:0];
-      div_frac_q    <= isa_pkg::REG_E_DIV_RST[23:16];
-      wrap_bottom_q <= isa_pkg::REG_E_WRAP_RST[7:0];
-      wrap_top_q    <= isa_pkg::REG_E_WRAP_RST[15:8];
-      wrap_en_q     <= isa_pkg::REG_E_WRAP_RST[16];
+      div_int_q     <= isa_pkg::REG_E_DIV_RST[isa_pkg::REG_E_DIV_DIV_INT_LSB+:isa_pkg::REG_E_DIV_DIV_INT_W];
+      div_frac_q    <= isa_pkg::REG_E_DIV_RST[isa_pkg::REG_E_DIV_DIV_FRAC_LSB+:isa_pkg::REG_E_DIV_DIV_FRAC_W];
+      wrap_bottom_q <= isa_pkg::REG_E_WRAP_RST[isa_pkg::REG_E_WRAP_WRAP_BOTTOM_LSB+:AW];
+      wrap_top_q    <= isa_pkg::REG_E_WRAP_RST[isa_pkg::REG_E_WRAP_WRAP_TOP_LSB+:AW];
+      wrap_en_q     <= isa_pkg::REG_E_WRAP_RST[isa_pkg::REG_E_WRAP_WRAP_EN_LSB];
     end else begin
       running_q <= running_n;
       if (host_restart) begin
         delay_left_q <= '0;
         step_pend_q  <= 1'b0;
       end else begin
-        if (go) delay_left_q <= (delay_left_q != 5'd0) ? delay_left_q - 5'd1 : i_delay;
+        if (go) delay_left_q <= (delay_left_q != '0) ? delay_left_q - DW'(1) : i_delay;
         if (!running_q) step_pend_q <= 1'b0;   // a pending step is consumed only while halted
       end
       if (host_step && !running_n) step_pend_q <= 1'b1;
-      if (cfg_we && cfg_addr == isa_pkg::REG_E_DIV_OFF) begin
-        div_int_q  <= cfg_wdata[isa_pkg::REG_E_DIV_DIV_INT_LSB+:16];
-        div_frac_q <= cfg_wdata[isa_pkg::REG_E_DIV_DIV_FRAC_LSB+:8];
+      if (cfg_ok && cfg_addr == isa_pkg::REG_E_DIV_OFF) begin
+        div_int_q  <= cfg_wdata[isa_pkg::REG_E_DIV_DIV_INT_LSB+:isa_pkg::REG_E_DIV_DIV_INT_W];
+        div_frac_q <= cfg_wdata[isa_pkg::REG_E_DIV_DIV_FRAC_LSB+:isa_pkg::REG_E_DIV_DIV_FRAC_W];
       end
-      if (cfg_we && cfg_addr == isa_pkg::REG_E_WRAP_OFF) begin
-        wrap_bottom_q <= cfg_wdata[isa_pkg::REG_E_WRAP_WRAP_BOTTOM_LSB+:8];
-        wrap_top_q    <= cfg_wdata[isa_pkg::REG_E_WRAP_WRAP_TOP_LSB+:8];
+      if (cfg_ok && cfg_addr == isa_pkg::REG_E_WRAP_OFF) begin
+        wrap_bottom_q <= cfg_wdata[isa_pkg::REG_E_WRAP_WRAP_BOTTOM_LSB+:AW];
+        wrap_top_q    <= cfg_wdata[isa_pkg::REG_E_WRAP_WRAP_TOP_LSB+:AW];
         wrap_en_q     <= cfg_wdata[isa_pkg::REG_E_WRAP_WRAP_EN_LSB];
       end
     end
@@ -124,8 +150,8 @@ module engine #(
       .imem_addr(imem_addr), .pc(f_pc), .instr(f_instr));
 
   divider u_div (
-      .clk(clk), .clear(clear), .run(running_q), .acc_clr(host_restart), .div_int(div_int_q),
-      .div_frac(div_frac_q), .resync_edge(1'b0), .tick(tick), .acc(div_acc));
+      .clk(clk), .clear(clear), .run(running_q), .acc_clr(host_restart | div_wr_chg),
+      .div_int(div_int_q), .div_frac(div_frac_q), .resync_edge(1'b0), .tick(tick), .acc(div_acc));
 
   crc_bank u_crc_a (
       .clk(clk), .clear(clear), .cfg_we(1'b0), .cfg_sel('0), .cfg_wdata('0), .step(1'b0),
@@ -148,7 +174,6 @@ module engine #(
   assign irq_set       = '0;
   assign irq_clr       = '0;
   assign cfg_rdata     = '0;
-  assign cfg_err       = 1'b0;
   assign host_rx_dout  = '0;
   assign host_rx_empty = 1'b1;
   assign host_tx_full  = 1'b0;

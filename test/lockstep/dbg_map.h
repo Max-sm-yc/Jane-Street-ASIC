@@ -2,6 +2,7 @@
 // DBG_KEY(name, width): every implemented debug port of polyglot_dbg (dumped by the D command).
 // DBG_IMEM(engine, mem): the IMEM macro array of that engine, for the W back door.
 DBG_KEY(cycle, 32)
+DBG_KEY(wr_err, 1)
 DBG_KEY(flags, 8)
 DBG_KEY(running, 2)
 DBG_KEY(sync_ui_0, 8)

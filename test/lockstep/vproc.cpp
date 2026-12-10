@@ -1,8 +1,10 @@
 // Persistent Verilator process for the lockstep harness (test/lockstep/harness.py). One command per line on
 // stdin; replies (JSON dump lines only) on stdout, flushed per command. Nothing else may print to stdout.
 //
-//   R               reset: rst_n low for 4 clks, then released; returns with clear==0 (the next clk is
-//                   model cycle 0). Pins and one-shots are cleared. Does NOT re-randomize flops or IMEM.
+//   R [seed]        reset: rst_n low for 4 clks, then released; returns with clear==0 (the next clk is
+//                   model cycle 0). Pins and one-shots are cleared. With a seed, first does Z <seed>.
+//   Z <seed>        re-randomize ALL state (every flop and SRAM word) from <seed>: a fresh model instance
+//                   built with that random-reset seed, so the same seed always gives the same state.
 //   P <ui> <uio>    set the input pins (held until changed)
 //   X <run> <halt> <step> <restart>   host ctrl masks, one-shot: applied on the next clk only
 //   C <eng> <addr> <word>             engine config register write, one-shot: next clk only
@@ -22,7 +24,27 @@
 #include "verilated.h"
 
 static Vpolyglot_dbg* top;
+static VerilatedContext* ctx;
 static bool dump_each = false;
+
+// (Re)build the model with every flop and memory word randomized from `seed` (x-initial unique).
+static void rebuild(unsigned seed) {
+  if (top) {
+    top->final();
+    delete top;
+    delete ctx;
+  }
+  ctx = new VerilatedContext;
+  ctx->randReset(2);
+  ctx->randSeed((int)seed);
+  top = new Vpolyglot_dbg{ctx};
+  top->rst_n = 0;
+  top->ui_in = top->uio_in = 0;
+  top->dbg_run = top->dbg_halt = top->dbg_step = top->dbg_restart = 0;
+  top->dbg_cfg_we = 0;
+  top->clk = 0;
+  top->eval();
+}
 
 static void clk_once() {
   top->clk = 0;
@@ -71,22 +93,18 @@ static bool imem_write(int eng, unsigned addr, uint32_t word) {
 
 int main(int argc, char** argv) {
   unsigned seed = argc > 1 ? (unsigned)strtoul(argv[1], nullptr, 0) : 1;
-  VerilatedContext* ctx = new VerilatedContext;
-  ctx->randReset(2);  // 2 = randomize every flop and memory word (x-initial unique)
-  ctx->randSeed((int)seed);
-  top = new Vpolyglot_dbg{ctx};
-  top->rst_n = 0;
-  top->ui_in = top->uio_in = 0;
-  clear_oneshots();
-  top->clk = 0;
-  top->eval();
+  rebuild(seed);
 
   char line[256];
   while (fgets(line, sizeof line, stdin)) {
     char cmd = line[0];
     unsigned long long a = 0, b = 0, c = 0, d = 0;
     if (cmd == 'Q') break;
-    if (cmd == 'R') {
+    if (cmd == 'Z') {
+      sscanf(line + 1, "%llu", &a);
+      rebuild((unsigned)a);
+    } else if (cmd == 'R') {
+      if (sscanf(line + 1, "%llu", &a) == 1) rebuild((unsigned)a);
       clear_oneshots();
       top->ui_in = top->uio_in = 0;
       top->rst_n = 0;

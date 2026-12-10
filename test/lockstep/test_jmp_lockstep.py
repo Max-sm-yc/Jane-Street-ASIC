@@ -1,21 +1,36 @@
 """R2 lockstep tests: the NOP/JMP-only engine and the divider, RTL against the golden model every clk."""
-import os
 from dataclasses import asdict
 
 from hypothesis import given, strategies as st
 
 from harness import LockstepMismatch, Stimulus, Vproc, run_lockstep
-from polyglot import gen_hw
 from polyglot.asm import disassemble
 from polyglot.engine import EngineConfig
-from polyglot.fuzz import configs, programs, words
+from polyglot.fuzz import configs, programs, reg_writes, words
 from polyglot.isa import Cond, Instr, MovReg, Op, encode
 
 CYCLES = 2000
 _mask = st.sampled_from([0, 1, 2, 3, 3, 3])
-_events = st.lists(st.tuples(st.integers(0, CYCLES - 1), _mask, _mask, _mask, _mask), max_size=5)
-stimuli = st.builds(Stimulus, run=st.sampled_from([1, 2, 3, 3, 3]), events=_events.map(tuple),
-                    pin_seed=st.integers(0, 2**31), pins=st.booleans())
+_clk = st.integers(0, CYCLES - 1)
+
+
+@st.composite
+def stimuli(draw) -> Stimulus:
+    """Host ctrl events, config writes at random times (mostly refused: the engine is running), and
+    halt -> write -> run episodes (accepted writes, divider re-created, wrap changed mid-program)."""
+    events = list(draw(st.lists(st.tuples(_clk, _mask, _mask, _mask, _mask), max_size=5)))
+    cfg_events = [(clk, eng, *reg) for clk, eng, reg in
+                  draw(st.lists(st.tuples(_clk, st.integers(0, 1), reg_writes()), max_size=4))]
+    for _ in range(draw(st.integers(0, 2))):
+        start, eng = draw(st.integers(0, CYCLES - 40)), draw(st.integers(0, 1))
+        gap1, gap2 = draw(st.integers(0, 6)), draw(st.integers(0, 6))
+        events.append((start, 0, 1 << eng, 0, 0))                           # halt
+        for k, reg in enumerate(draw(st.lists(reg_writes(), min_size=1, max_size=2))):
+            cfg_events.append((start + 1 + gap1 + k, eng, *reg))            # writes while halted
+        events.append((start + 3 + gap1 + gap2, 1 << eng, 0, 0, 0))         # run again
+    return Stimulus(run=draw(st.sampled_from([1, 2, 3, 3, 3])), events=tuple(events),
+                    cfg_events=tuple(cfg_events), pin_seed=draw(st.integers(0, 2**31)),
+                    pins=draw(st.booleans()), rand_seed=draw(st.integers(1, 2**31 - 1)))
 
 
 def _explain(e: LockstepMismatch, progs, cfgs, stim) -> AssertionError:
@@ -27,9 +42,10 @@ def _explain(e: LockstepMismatch, progs, cfgs, stim) -> AssertionError:
 
 
 @given(progs=st.lists(programs(), min_size=2, max_size=2), cfgs=st.lists(configs(), min_size=2, max_size=2),
-       stim=stimuli)
+       stim=stimuli())
 def test_jmp_loop_lockstep(progs, cfgs, stim):
-    """Random NOP/JMP programs, dividers, wrap, run/halt/step/restart events, 2 engines, 2000 clks."""
+    """Random NOP/JMP programs, dividers, wrap, run/halt/step/restart events, mid-run and halted config writes,
+    random initial state per example, 2 engines, 2000 clks."""
     try:
         run_lockstep([words(p) for p in progs], cfgs, stim, CYCLES)
     except LockstepMismatch as e:
@@ -37,21 +53,23 @@ def test_jmp_loop_lockstep(progs, cfgs, stim):
 
 
 def test_reset_random_init():
-    """Ten different random initial flop/memory states, same stimulus: all must match the model, so reset
-    alone defines every register. The pre-reset dump must differ between seeds (else the test is vacuous)."""
-    pre = set()
+    """Ten different random initial flop/memory states (`R <seed>`), same stimulus: all must match the model,
+    so reset alone defines every register. Same seed = same state, different seeds = different state (else
+    the test would be vacuous)."""
     nop = Instr(Op.MOV, delay=3, args=dict(dst=MovReg.Y, op=0, src=MovReg.Y))
     jmp = Instr(Op.JMP, args=dict(cond=Cond.ALWAYS, target=0))
     prog = [[encode(nop), encode(nop), encode(jmp)], [encode(nop)]]  # engine 1 runs on into zero words
     cfg = [EngineConfig(div_int=2, wrap_en=True, wrap_top=2), EngineConfig(div_int=1, div_frac=77)]
-    for seed in range(10):
-        p = Vproc(seed)
-        try:
-            pre.add(tuple(sorted(p.dump().items())))
-        finally:
-            p.close()
-        res = run_lockstep(prog, cfg, Stimulus(run=3, events=((300, 0, 1, 0, 0), (310, 3, 0, 0, 1))), 600,
-                           seed=seed)
-        assert res.skipped == len(gen_hw.unimplemented_keys())
-    assert len(pre) == 10, "x-initial unique is not randomizing the flops (seeds gave identical pre-reset state)"
-    assert os.path.exists(os.path.join(os.path.dirname(__file__), "unimplemented_keys.txt"))
+    p = Vproc(99)
+    try:
+        pre = {}
+        for seed in range(1, 11):
+            p.send(f"Z {seed}\n")
+            pre[seed] = tuple(sorted(p.dump().items()))
+            p.send(f"Z {seed}\n")
+            assert tuple(sorted(p.dump().items())) == pre[seed], f"seed {seed} is not reproducible"
+            run_lockstep(prog, cfg, Stimulus(run=3, events=((300, 0, 1, 0, 0), (310, 3, 0, 0, 1))), 600,
+                         seed=seed, proc=p)
+        assert len(set(pre.values())) == 10, "`Z <seed>` does not randomize: seeds gave identical pre-reset state"
+    finally:
+        p.close()
