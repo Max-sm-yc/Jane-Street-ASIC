@@ -17,3 +17,4 @@ include = ["polyglot*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: long rate sweeps (deselect with -m 'not slow')"]

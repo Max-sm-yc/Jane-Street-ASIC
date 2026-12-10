@@ -86,3 +86,5 @@ CRC16_USB = CrcConfig(16, 0x8005, 0xFFFF, True, True, 0xFFFF, 0x800D)
 CRC32_ETH = CrcConfig(32, 0x04C11DB7, 0xFFFFFFFF, True, True, 0xFFFFFFFF, 0xC704DD7B)
 CRC15_CAN = CrcConfig(15, 0x4599, 0x0000, False, False, 0x0000, 0x0000)
 CRC8_MAXIM = CrcConfig(8, 0x31, 0x00, True, True, 0x00, 0x00)
+# 1-bit CRC with poly x+1 over a bit stream = even parity (UART 8E1 firmware).
+CRC1_PARITY = CrcConfig(1, 1, 0, False, False, 0, 0)
