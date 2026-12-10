@@ -6,7 +6,7 @@ Usage: python3 hw/area/placement.py [engine_area_um2]
 import math, sys
 
 ENGINE = float(sys.argv[1]) if len(sys.argv) > 1 else 113454.17   # synth.sh base, um2
-PAD = 1.3            # post-PNR growth guess (A3: buffers/hold/CTS added ~40% to synth area)
+PAD = 1.36          # measured on A3 stub: yosys 25,387 -> final stdcell 34,535 um2 (buffers, hold fix, CTS, taps)
 HOST = 50_000.0      # host IF + crossbar + DMEM arbitration, um2 (brief)
 CORE = (2.88, 3.78, 1721.28, 706.86)   # core bbox um (floorplan log)
 CORE_AREA = (CORE[2]-CORE[0])*(CORE[3]-CORE[1])
@@ -51,7 +51,7 @@ def check(m):
     return probs
 
 print(f'core {CORE_AREA:,.0f} um2; engine {ENGINE:,.0f}; PAD {PAD}; host {HOST:,.0f}')
-print('| N | DMEM | macros um2 | std raw um2 | util raw % | std x1.3 um2 | util x1.3 % | std density in free area (x1.3) % | feasible | placement (x,y,orient) |')
+print('| N | DMEM | macros um2 | std raw um2 | util raw % | std xPAD um2 | util xPAD % | std density in free area (xPAD) % | feasible | placement (x,y,orient) |')
 print('|---|---|---|---|---|---|---|---|---|---|')
 for n in (2, 3, 4):
     for d in (512, 1024, 2048):

@@ -42,7 +42,7 @@ Polyglot is our entry to the Jane Street protocol-emulator ASIC competition: IHP
     - Stdcell area is 34.5k um2 (1758 cells). The 256x32 macro is 49.5k um2. The core is 1.208 mm2.
     - Numbers are in `docs/research/spike-results.md`, section "A3 (CI)".
 - **Open risks:**
-  - **IR drop:** `RUN_IRDROP_REPORT` is 0. With it on, the run fails with PSM-0043 (shorted VPWR at `core.imem0`) and PSM-0069. Two fixes were tried. The macro x-offset and `FP_PDN_VOFFSET` alignment are untried. This is a Dec 12 gate item.
+  - **IR drop:** `RUN_IRDROP_REPORT` is 0. With it on, the run fails with PSM-0043 (shorted VPWR at `core.imem0`) and PSM-0069. A4 found the unmodified upstream SRAM example fails the same way on LibreLane 3.1.0rc1 and passes on 3.1.0.dev4 (worst IR drop 1.2e-4 V on our 8x4 design). So it is a flow-version issue, not our placement; keep it at 0. See `docs/research/spike-results.md` "A4" and `docs/research/ir-drop-question.md`.
   - Hardcaml reset is generated as async. Decide sync vs. async in Phase 2.
 - **Rulings made during execution** (also recorded in `docs/isa.md`):
   - SET imm is 16 bits (dst 2 bits); SETR (op 16) writes TMR, MATCHV, MATCHM and DIV (ISA v1.1).

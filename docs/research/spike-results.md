@@ -103,3 +103,85 @@ Design: `hw/src/fetch_stub.ml` (Hardcaml v0.17.0, OCaml 5.2), generated `src/pol
 - Hardcaml `Reg_spec ~reset` is asynchronous (`posedge clk or posedge reset`); `~clear` is the synchronous one.
 - IMEM startup: pc trace after run is `0 0 1 5 1 5 ...` (one startup cycle plus the nop at 0).
 - Hold buffers (dlygate4sd3) add about 1.6 ns to the A_ADDR path; the real minimum period would shrink if the macro A_ADDR hold requirement were met another way.
+
+## A4 (gate inputs)
+
+Date 2026-12-09. Toolchain: yosys 0.71+220, PDK ihp-sg13cmos5l e73adb40 (`$PDK_ROOT=~/ttsetup/pdk`), LibreLane 3.1.0rc1 (Docker) unless stated.
+
+### Part 1: engine area (one engine, ISA v1.1)
+Source: `hw/area/engine_skeleton.v` (throwaway; area-dominant state and datapath, not bit-exact). Reproduce with `hw/area/synth.sh` (yosys `synth -flatten -top engine_skeleton; dfflibmap; abc -liberty; stat -liberty` against `sg13cmos5l_stdcell_typ_1p20V_25C.lib`; logs in `/tmp/area_*.log`).
+
+| Variant | Cells | Flops | Area (um2) | Delta vs base |
+|---|---|---|---|---|
+| base (2 CRC banks, FIFO depth 4) | 7411 | 993 | 113,454 | |
+| `-DONE_BANK` (1 CRC bank) | 6633 | 859 | 100,802 | -12,653 (-11.2 %) per removed bank |
+| `-DFIFO_DEPTH=2` | 7127 | 859 | 103,619 | -9,836 (-8.7 %) for both FIFOs |
+
+- Sequential share 42.9 % (48,646 um2). Every flop maps to `dfrbpq_1` (the lib has no enable flop, so enables become mux2/a21oi in front).
+- Synth-to-final growth measured on the A3 stub: yosys 25,387 um2 -> final stdcell 34,535 um2 = x1.36 (hold buffers, timing repair, CTS, taps). Source: `runs/wokwi/06-yosys-synthesis/reports/stat.rpt` vs `final/metrics.json` of the A3 run. Use x1.36 for the post-PNR estimate: one engine ~154,000 um2.
+- Caveats: the skeleton has no real control FSM beyond the decode, so treat the base number as a floor (+10..20 % likely). Yosys here uses a plain `abc -liberty` script (area-oriented, no timing constraint), not the LibreLane synth script; the flop-count deltas for variants are slightly smaller than the raw register counts because yosys removes constant bits.
+
+### Part 2: macro geometry
+LEF SIZE from `$PDK_ROOT/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_<w>x32_c2_bm_bist.lef`:
+
+| Macro | W x H (um) | Area (um2) |
+|---|---|---|
+| 256x32 | 416.64 x 118.78 | 49,488 |
+| 512x32 | 416.64 x 191.34 | 79,720 |
+| 1024x32 | 416.64 x 336.46 | 140,183 |
+| 2048x32 | 416.64 x 626.70 | 261,112 |
+
+- 8x4 die 1724.16 x 710.64 um (1,225,260 um2); core bbox (2.88, 3.78)-(1721.28, 706.86) = 1718.40 x 703.08 um, 1,208,173 um2. Source: `13-openroad-floorplan` log (`IFP-0101`), `final/metrics.json`.
+- Placement rules: x = 3.36 + k * 44.96 (example `src/config.json` comment: "x = 3.36 puts the macro's power columns right under the PDN stripes"; stripes pitch `FP_PDN_VPITCH` 44.96 = 4 x 11.24 macro column pitch). Orientation N or FS (FS puts the pin edge up, N puts it down). Macro y on the 3.78 um row grid.
+- Width limit: 416.64 um needs k step >= 10 (449.6 um; 9 steps = 404.6 overlaps). Columns at x = 3.36, 452.96, 902.56 end at 1319.2; a fourth column at 1352.16 ends at 1768.8 > 1721.28. So at most 3 macro columns; more macros must stack in y.
+- Layout policy: IMEMs fill cols 0 and 1, bottom row FS at y 3.78 (pins up), then top row N flush to the top (pins down), leaving a logic channel between (465 um for 256x32 pairs; assumed minimum 60 um); DMEM in col 2 (top-N for 512/1024, bottom-FS for 2048). The strip right of col 2 (x 1319 to 1721, 402 um) is free for logic.
+- Model: `hw/area/placement.py` (prints the table below). Stdcells = N x engine + 50,000 um2 host IF / crossbar / DMEM arbiter. "raw" = synth number; "xPAD" = x1.36 post-PNR. "std density in free area" = padded stdcell area / (core - macros), to compare with `PL_TARGET_DENSITY_PCT` 60.
+
+core 1,208,173 um2; engine 113,454; PAD 1.36; host 50,000
+| N | DMEM | macros um2 | std raw um2 | util raw % | std xPAD um2 | util xPAD % | std density in free area (xPAD) % | feasible | placement (x,y,orient) |
+|---|---|---|---|---|---|---|---|---|---|
+| 2 | 512x32 | 178,697 | 276,908 | 37.7 | 376,595 | 46.0 | 36.6 | yes | core.imem0 (3.36, 3.78, FS); core.imem1 (452.96, 3.78, FS); core.dmem (902.56, 514.08, N) |
+| 2 | 1024x32 | 239,160 | 276,908 | 42.7 | 376,595 | 51.0 | 38.9 | yes | core.imem0 (3.36, 3.78, FS); core.imem1 (452.96, 3.78, FS); core.dmem (902.56, 366.66, N) |
+| 2 | 2048x32 | 360,085 | 276,908 | 52.7 | 376,595 | 61.0 | 44.4 | yes | core.imem0 (3.36, 3.78, FS); core.imem1 (452.96, 3.78, FS); core.dmem (902.56, 3.78, FS) |
+| 3 | 512x32 | 228,185 | 390,363 | 51.2 | 530,893 | 62.8 | 54.2 | yes | core.imem0 (3.36, 3.78, FS); core.imem1 (452.96, 3.78, FS); core.imem2 (3.36, 585.90, N); core.dmem (902.56, 514.08, N) |
+| 3 | 1024x32 | 288,648 | 390,363 | 56.2 | 530,893 | 67.8 | 57.7 | yes | core.imem0 (3.36, 3.78, FS); core.imem1 (452.96, 3.78, FS); core.imem2 (3.36, 585.90, N); core.dmem (902.56, 366.66, N) |
+| 3 | 2048x32 | 409,574 | 390,363 | 66.2 | 530,893 | 77.8 | 66.5 | density | core.imem0 (3.36, 3.78, FS); core.imem1 (452.96, 3.78, FS); core.imem2 (3.36, 585.90, N); core.dmem (902.56, 3.78, FS) |
+| 4 | 512x32 | 277,674 | 503,817 | 64.7 | 685,191 | 79.7 | 73.6 | density | core.imem0 (3.36, 3.78, FS); core.imem1 (452.96, 3.78, FS); core.imem2 (3.36, 585.90, N); core.imem3 (452.96, 585.90, N); core.dmem (902.56, 514.08, N) |
+| 4 | 1024x32 | 338,137 | 503,817 | 69.7 | 685,191 | 84.7 | 78.8 | density | core.imem0 (3.36, 3.78, FS); core.imem1 (452.96, 3.78, FS); core.imem2 (3.36, 585.90, N); core.imem3 (452.96, 585.90, N); core.dmem (902.56, 366.66, N) |
+| 4 | 2048x32 | 459,062 | 503,817 | 79.7 | 685,191 | 94.7 | 91.5 | density | core.imem0 (3.36, 3.78, FS); core.imem1 (452.96, 3.78, FS); core.imem2 (3.36, 585.90, N); core.imem3 (452.96, 585.90, N); core.dmem (902.56, 3.78, FS) |
+
+Recommendation for the Dec 12 gate: N = 3 engines + DMEM 1024x32 (4 KB). Padded instance utilization 67.8 %, padded stdcell density in the free area 57.7 % (inside the 60 % target). N = 3 + 512x32 gives 62.8 % / 54.2 % if more routing margin is wanted. N = 4 needs `PL_TARGET_DENSITY_PCT` of about 75-80 and 80-85 % instance utilization (config.json notes up to 80 worked for others): treat it as a stretch, not a plan. N = 2 + 2048x32 is the fallback if memory matters more than engines (61.0 % / 44.4 %). Every feasible layout keeps macros on the stripe grid, FS or N, with no overlap; routing between macros and logic has not been tried in a harden.
+
+### Part 3: IR drop (RUN_IRDROP_REPORT)
+Scratch clone `~/scratch/sram-example` (TinyTapeout/ttihp-cmos5l-sram-example @ 15ac9bc, 2x2, 256x16 macro, cloned outside the repo), same `tt/` (tt-support-tools 213aaa9) and PDK.
+
+| Run | Flow | Config | Result |
+|---|---|---|---|
+| U1 | LibreLane 3.1.0rc1 | example + `RUN_IRDROP_REPORT: 1` | FAIL: PSM-0043 shorted shape on VPWR to instance `sram` (7.620, 77.355)-(10.430, 83.475) Metal4 (+8 similar), then `PSM-0069 Check connectivity failed on VPWR` |
+| U2 | LibreLane 3.1.0rc1 | example unmodified (default `RUN_IRDROP_REPORT` is true, `resolved.json`) | FAIL: same PSM-0043/PSM-0069 |
+| U3 | LibreLane 3.1.0.dev4 (`~/ttsetup/venv-dev4`, image `ghcr.io/librelane/librelane:3.1.0.dev4`) | example + `RUN_IRDROP_REPORT: 1` | PASS, 5m26s total. PSM-0069 only a warning ("Grid check for VPWR failed", GeneratePDN step); IR step: "All shapes on net VPWR are connected". VPWR: total power 4.88e-04 W, avg IR drop 3.10e-06 V, worst 3.50e-05 V. VGND: avg 3.44e-06 V, worst 4.30e-05 V |
+| P1 | LibreLane 3.1.0.dev4 | our 8x4 design (A3 stub, macro at (3.36, 3.78) FS), `RUN_IRDROP_REPORT: 1`, config restored afterwards | PASS (harden completed). VPWR: total power 2.89e-03 W, avg IR drop 2.79e-06 V, worst 1.20e-04 V (0.01 %). VGND: avg 2.81e-06 V, worst 1.22e-04 V. PSM-0069 only a warning; 94,577 power-grid violations (PSM-0038/0039) warned, "you may ignore these if LVS passes" |
+
+Findings:
+- Upstream, unmodified, also fails with the same PSM-0043/PSM-0069 on the version `ttihp27a` pins (3.1.0rc1), at the same y range as ours. So the cause is the flow/macro combination, not our die size or macro position. The example's own CI (2026-11-05, log of run 42110088562) used `librelane==3.1.0.dev4` and passed with the same worst-case numbers as U3, so the example is not broken in CI: the newer OpenROAD in rc1 turns the PSM check into a hard error.
+- The dev4 numbers are weak evidence: the grid still has unconnected shapes (macro rails `sram/VDD!` unconnected per PSM-0039) and no `VSRC_LOC_FILES`. Treat them as "no gross drop", not as a signoff.
+- Per the timebox rule (upstream fails: no fix attempts on our own design). No local fix tried; our own attempts used: 1 (P1, a flow-version change, not a config fix). Untried ideas: patching `odb_stripes.py` so no VPWR Metal4 stripe touches the macro's VDD!/VDDARRAY! shapes at the y range 77.4-83.5 (local to the macro, not placement-dependent), `FP_PDN_VOFFSET`/x offset (cannot help: upstream uses the same offset and still fails).
+- Decision: `RUN_IRDROP_REPORT` stays 0 in `src/config.json` (the CI flow is rc1). Draft question in `docs/research/ir-drop-question.md` (not sent). To get an IR report, use venv-dev4 (`pip install librelane==3.1.0.dev4` in a separate venv) and set the flag locally; do not commit it.
+
+Recommendation for the Dec 12 gate: N = 3 engines + DMEM 1024x32 (4 KB). Padded instance utilization 67.8 %, padded stdcell density in the free area 57.7 % (inside the 60 % target). N = 3 + 512x32 gives 62.8 % / 54.2 % if more routing margin is wanted. N = 4 needs `PL_TARGET_DENSITY_PCT` of about 75-80 and 80-85 % instance utilization (config.json notes say up to 80 worked for others): treat it as a stretch, not a plan. N = 2 + 2048x32 is the fallback if memory matters more than engines (61.0 % / 44.4 %). Every feasible layout keeps macros on the stripe grid, FS or N, with no overlap; routing between macros and logic has not been tried in a harden.
+
+### Part 3: IR drop (RUN_IRDROP_REPORT)
+Scratch clone `~/scratch/sram-example` (TinyTapeout/ttihp-cmos5l-sram-example @ 15ac9bc, 2x2, 256x16 macro, cloned outside the repo), same `tt/` (tt-support-tools 213aaa9) and PDK.
+
+| Run | Flow | Config | Result |
+|---|---|---|---|
+| U1 | LibreLane 3.1.0rc1 | example + `RUN_IRDROP_REPORT: 1` | FAIL: PSM-0043 shorted shape on VPWR to instance `sram` (7.620, 77.355)-(10.430, 83.475) Metal4 (+8 similar), then `PSM-0069 Check connectivity failed on VPWR` |
+| U2 | LibreLane 3.1.0rc1 | example unmodified (default `RUN_IRDROP_REPORT` is true, `resolved.json`) | FAIL: same PSM-0043/PSM-0069 |
+| U3 | LibreLane 3.1.0.dev4 (`~/ttsetup/venv-dev4`, image `ghcr.io/librelane/librelane:3.1.0.dev4`) | example + `RUN_IRDROP_REPORT: 1` | PASS, 5m26s total. PSM-0069 only a warning ("Grid check for VPWR failed", GeneratePDN step); IR step: "All shapes on net VPWR are connected". VPWR: total power 4.88e-04 W, avg IR drop 3.10e-06 V, worst 3.50e-05 V. VGND: avg 3.44e-06 V, worst 4.30e-05 V |
+| P1 | LibreLane 3.1.0.dev4 | our 8x4 design (A3 stub, macro at (3.36, 3.78) FS), `RUN_IRDROP_REPORT: 1`, config restored afterwards | PASS (harden completed). VPWR: total power 2.89e-03 W, avg IR drop 2.79e-06 V, worst 1.20e-04 V (0.01 %). VGND: avg 2.81e-06 V, worst 1.22e-04 V. PSM-0069 only a warning; 94,577 power-grid violations (PSM-0038/0039) warned ("you may ignore these if LVS passes") |
+
+Findings:
+- Upstream, unmodified, also fails with the same PSM-0043/PSM-0069 on the version `ttihp27a` pins (3.1.0rc1), at the same y range as ours. So the cause is the flow/macro combination, not our die size or macro position. The example CI run 42110088562 (2026-11-05) used `librelane==3.1.0.dev4` and passed with the same worst-case numbers as U3, so the example is not broken in its CI: the newer OpenROAD in rc1 turns the PSM check into a hard error.
+- The dev4 numbers are weak evidence: the grid still has unconnected shapes (macro rails `sram/VDD!` unconnected per PSM-0039) and there is no `VSRC_LOC_FILES`. Read them as "no gross drop", not as signoff.
+- Per the timebox rule (upstream fails): no config-fix attempts on our own design. Own harden attempts used: 1 (P1, a flow-version change). Upstream runs used: 3 (each about 2 min; U3 needed the dev4 image pull). Untried: patching `odb_stripes.py` so no VPWR Metal4 stripe touches the macro VDD!/VDDARRAY! shapes at y 77.4-83.5 (macro-local, not placement dependent). `FP_PDN_VOFFSET` or macro x offset cannot help: upstream uses the same values and still fails.
+- Decision: `RUN_IRDROP_REPORT` stays 0 in `src/config.json` (CI flow is rc1). Draft question in `docs/research/ir-drop-question.md` (not sent). To get an IR report, use a separate venv with `librelane==3.1.0.dev4` and set the flag locally; do not commit it.
