@@ -19,7 +19,7 @@ No block is named after a protocol. UART, SPI and WS2812 firmware run today on t
 | ISA spec | ✅ | [`docs/isa.md`](docs/isa.md), v1.2, executable and binding; changelog in the file. Operand layouts, engine/chip model and DMEM rules are normative. |
 | Golden model (engine, chip, SPI target, DMEM) | ✅ | `sw/polyglot/`; cycle-accurate, snapshot of every state element per clk. 623 tests collected at `main`, CI `test` workflow green (`cd sw && python -m pytest -q`). |
 | Assembler (`pasm`) | ✅ | [`docs/pasm.md`](docs/pasm.md); words come from the same `isa.encode` the model decodes, round-trip tested. Macros, `.wrap`, `.config`, `baud=`. `--timing` analysis planned. |
-| Protocol firmware | 🚧 | UART TX/RX, SPI master (modes 0-3), WS2812 TX (being committed with their tests and the decoder helpers at the time of writing), all run on the chip model through the SPI host path. I2C, 1-Wire, USB, Ethernet, CAN, JTAG are not written yet. |
+| Protocol firmware | 🚧 | Model-tested UART, SPI, I2C, 1-Wire, WS2812, PS/2 receive, low-speed USB endpoint zero, 10BASE-T transmit, Classical CAN transmit, JTAG and SWD. See the [protocol matrix](docs/protocols.md) for roles, limits and host word formats. |
 | RTL (SystemVerilog) | 🚧 | Starting (plan: [`docs/superpowers/plans/2026-12-10-phase2-rtl.md`](docs/superpowers/plans/2026-12-10-phase2-rtl.md)). No engine RTL exists yet; the only RTL is spike stubs (a Hardcaml fetch loop, Verilog area skeletons). |
 | Lockstep co-sim vs. model | ⏳ | Planned (task R2): Verilator process driven by Hypothesis, compared to `snapshot()` every clk. Zero co-sim runs so far. |
 | Formal (SymbiYosys) | ⏳ | Planned (task F1, start by Dec 28). Nothing proven yet. |
@@ -142,8 +142,14 @@ Only firmware that exists and passes is listed. "Oracle" is what the output was 
 | [`uart_tx.pasm`](sw/firmware/uart_tx.pasm), [`uart_rx.pasm`](sw/firmware/uart_rx.pasm) | Plain-ISA 1 Mbaud versions, no coder | In-repo decoder | model tests |
 | [`spi_ctrl.pasm`](sw/firmware/spi_ctrl.pasm) | Master, modes 0-3, 8 and 32 bit, MSB/LSB first, SCK from clk/4 (15 MHz) down to 100 kHz | Python SPI target model, sigrok `spi` | [`test_fw_spi.py`](sw/tests/test_fw_spi.py) |
 | [`ws2812_tx.pasm`](sw/firmware/ws2812_tx.pasm) | 800 kHz, datasheet timing tolerances, frame latch | sigrok `rgb_led_ws281x` | [`test_fw_ws2812.py`](sw/tests/test_fw_ws2812.py) |
+| [`i2c_ctrl.pasm`](sw/firmware/i2c_ctrl.pasm), [`i2c_target.pasm`](sw/firmware/i2c_target.pasm) | Controller and 7-bit target at 100 and 400 kHz, read/write and repeated START | Python target and sigrok for the controller, two-engine open-drain bus for the target | [`test_fw_i2c_target.py`](sw/tests/test_fw_i2c_target.py) |
+| [`onewire_ctrl.pasm`](sw/firmware/onewire_ctrl.pasm) | Reset/presence, read/write, READ ROM CRC | Python slave and sigrok | [`test_fw_onewire.py`](sw/tests/test_fw_onewire.py) |
+| [`usb_ls_ep0.pasm`](sw/firmware/usb_ls_ep0.pasm) | 1.5 Mbit/s endpoint-zero SETUP, IN and status OUT, host-assisted control transfers | Reference USB host stimulus, exact waveform comparison and sigrok USB decoders | [`test_fw_usb_ls.py`](sw/tests/test_fw_usb_ls.py) |
+| [`ethernet_tx.pasm`](sw/firmware/ethernet_tx.pasm) | 10 Mbit/s Manchester TX, on-chip FCS, normal link pulses | Differential pin decoder, CRC32 and UDP pcap checked with Scapy | [`test_fw_ethernet.py`](sw/tests/test_fw_ethernet.py) |
+| [`can_tx.pasm`](sw/firmware/can_tx.pasm) | 500 kbit/s base-format TX, arbitration loss and ACK readback | Transceiver model, independent destuff and CRC check | [`test_fw_can.py`](sw/tests/test_fw_can.py) |
+| [`ps2_rx.pasm`](sw/firmware/ps2_rx.pasm), [`jtag_ctrl.pasm`](sw/firmware/jtag_ctrl.pasm), [`swd_ctrl.pasm`](sw/firmware/swd_ctrl.pasm) | PS/2 receive, JTAG TAP scan, SWD read/write/turnaround | Pin-level peripheral models | [Protocol matrix](docs/protocols.md) |
 
-Not yet written (planned, do not count them): I2C, 1-Wire, PS/2, CAN, JTAG/SWD, low-speed USB, 10BASE-T. A post-freeze challenge (a protocol picked by an outsider after the RTL freeze, run on the gate-level netlist of the submitted GDS) is planned.
+Full-speed USB, 10BASE-T receive and the post-freeze protocol challenge remain planned. Gate-level runs of the firmware depend on the remaining engine RTL.
 
 ## Verification strategy
 
