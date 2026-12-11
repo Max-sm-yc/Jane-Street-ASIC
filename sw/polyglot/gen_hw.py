@@ -185,7 +185,11 @@ _VARIABLE = {"tx_fifo", "rx_fifo", "ltx_buf", "lrx_buf", "hostq", "host_rq", "ho
 # implemented debug signals: flattened key -> width in bits (engine keys are prefixed e<k>_)
 DBG_GLOBAL = {"cycle": 32, "wr_err": 1, "flags": 8, "running": DBG_N, "sync_ui_0": 8, "sync_ui_1": 8}
 DBG_ENGINE = {"pc": 8, "delay_left": 5, "acc": 24, "pins_out": 16, "pins_oe": 16, "irq_set": 8,
-              "irq_clr": 8, "running": 1, "div_int": 16, "div_frac": 8, "step_pend": 1}
+              "irq_clr": 8, "running": 1, "div_int": 16, "div_frac": 8, "step_pend": 1,
+              # R3: registers, timer, match, stall, side-set, illegal flag
+              "x": 32, "y": 32, "isr": 32, "osr": 32, "isr_cnt": 6, "osr_cnt": 6, "tmr": 16,
+              "stalled": 1, "matchv": 16, "matchm": 16, "side_on": 1, "side_pins": 16,
+              "flags_illegal": 1}
 # chip outputs after each clk (not snapshot keys; the harness takes them from Chip.uo_out etc.)
 DBG_OUT = {"out_uo": 8, "out_uio": 8, "out_uio_oe": 8}
 

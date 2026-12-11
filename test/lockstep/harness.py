@@ -49,7 +49,7 @@ HERE = Path(__file__).resolve().parent
 VPROC = HERE / "build" / "vproc"
 CHUNK = 64  # clks per pipe round trip (keeps both pipe directions far below the 64 KiB buffer)
 # engine registers (offset) that exist in RTL so far; each RTL task adds its own
-RTL_REGS = {regmap.E_REGS["DIV"], regmap.E_REGS["WRAP"]}
+RTL_REGS = {regmap.E_REGS[n] for n in ("DIV", "WRAP", "PIN_IN", "PIN_OUT", "PIN_SET", "PIN_SIDE", "SHIFT")}
 IDLE_UI = 0b010_00000  # SCK=0, CS_n=1, MOSI=0: the SPI target stays idle (no SPI RTL yet)
 
 SEEN: dict[str, set] = defaultdict(set)  # key -> distinct RTL values seen (capped)
@@ -65,7 +65,7 @@ class Stimulus:
     """What happens during the ``cycles`` compared clks (clk 0 is the first clk after the setup clks)."""
     run: int = 0b11                                   # run mask applied on clk 0
     events: tuple = ()                                # (clk, run, halt, step, restart) masks
-    cfg_events: tuple = ()                            # (clk, engine, "DIV"|"WRAP", value): one write per clk
+    cfg_events: tuple = ()                            # (clk, engine, register name, value): one write per clk
     pin_seed: int = 0                                 # seeds the random ui_in[4:0] / uio_in per clk
     pins: bool = True                                 # False: all pins stay 0
     rand_seed: int = 1                                # vproc `R <seed>`: initial flop / memory state

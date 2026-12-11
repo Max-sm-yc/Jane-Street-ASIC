@@ -60,6 +60,19 @@ module polyglot_dbg (
   assign e0_div_int    = u_core.u_chip.g_eng[0].u_engine.div_int_q;
   assign e0_div_frac   = u_core.u_chip.g_eng[0].u_engine.div_frac_q;
   assign e0_step_pend  = u_core.u_chip.g_eng[0].u_engine.step_pend_q;
+  assign e0_x            = u_core.u_chip.g_eng[0].u_engine.x_q;
+  assign e0_y            = u_core.u_chip.g_eng[0].u_engine.y_q;
+  assign e0_isr          = u_core.u_chip.g_eng[0].u_engine.isr_q;
+  assign e0_osr          = u_core.u_chip.g_eng[0].u_engine.osr_q;
+  assign e0_isr_cnt      = u_core.u_chip.g_eng[0].u_engine.isr_cnt_q;
+  assign e0_osr_cnt      = u_core.u_chip.g_eng[0].u_engine.osr_cnt_q;
+  assign e0_tmr          = u_core.u_chip.g_eng[0].u_engine.tmr_q;
+  assign e0_stalled      = u_core.u_chip.g_eng[0].u_engine.stalled_q;
+  assign e0_matchv       = u_core.u_chip.g_eng[0].u_engine.matchv_q;
+  assign e0_matchm       = u_core.u_chip.g_eng[0].u_engine.matchm_q;
+  assign e0_side_on      = u_core.u_chip.g_eng[0].u_engine.side_on_q;
+  assign e0_side_pins    = u_core.u_chip.g_eng[0].u_engine.side_pins_q;
+  assign e0_flags_illegal= u_core.u_chip.g_eng[0].u_engine.illegal_q;
 
   assign e1_pc         = u_core.u_chip.g_eng[1].u_engine.f_pc;
   assign e1_delay_left = u_core.u_chip.g_eng[1].u_engine.delay_left_q;
@@ -72,4 +85,17 @@ module polyglot_dbg (
   assign e1_div_int    = u_core.u_chip.g_eng[1].u_engine.div_int_q;
   assign e1_div_frac   = u_core.u_chip.g_eng[1].u_engine.div_frac_q;
   assign e1_step_pend  = u_core.u_chip.g_eng[1].u_engine.step_pend_q;
+  assign e1_x            = u_core.u_chip.g_eng[1].u_engine.x_q;
+  assign e1_y            = u_core.u_chip.g_eng[1].u_engine.y_q;
+  assign e1_isr          = u_core.u_chip.g_eng[1].u_engine.isr_q;
+  assign e1_osr          = u_core.u_chip.g_eng[1].u_engine.osr_q;
+  assign e1_isr_cnt      = u_core.u_chip.g_eng[1].u_engine.isr_cnt_q;
+  assign e1_osr_cnt      = u_core.u_chip.g_eng[1].u_engine.osr_cnt_q;
+  assign e1_tmr          = u_core.u_chip.g_eng[1].u_engine.tmr_q;
+  assign e1_stalled      = u_core.u_chip.g_eng[1].u_engine.stalled_q;
+  assign e1_matchv       = u_core.u_chip.g_eng[1].u_engine.matchv_q;
+  assign e1_matchm       = u_core.u_chip.g_eng[1].u_engine.matchm_q;
+  assign e1_side_on      = u_core.u_chip.g_eng[1].u_engine.side_on_q;
+  assign e1_side_pins    = u_core.u_chip.g_eng[1].u_engine.side_pins_q;
+  assign e1_flags_illegal= u_core.u_chip.g_eng[1].u_engine.illegal_q;
 endmodule

@@ -17,6 +17,19 @@
 , output logic [15:0] e0_div_int
 , output logic [7:0] e0_div_frac
 , output logic e0_step_pend
+, output logic [31:0] e0_x
+, output logic [31:0] e0_y
+, output logic [31:0] e0_isr
+, output logic [31:0] e0_osr
+, output logic [5:0] e0_isr_cnt
+, output logic [5:0] e0_osr_cnt
+, output logic [15:0] e0_tmr
+, output logic e0_stalled
+, output logic [15:0] e0_matchv
+, output logic [15:0] e0_matchm
+, output logic e0_side_on
+, output logic [15:0] e0_side_pins
+, output logic e0_flags_illegal
 , output logic [7:0] e1_pc
 , output logic [4:0] e1_delay_left
 , output logic [23:0] e1_acc
@@ -28,6 +41,19 @@
 , output logic [15:0] e1_div_int
 , output logic [7:0] e1_div_frac
 , output logic e1_step_pend
+, output logic [31:0] e1_x
+, output logic [31:0] e1_y
+, output logic [31:0] e1_isr
+, output logic [31:0] e1_osr
+, output logic [5:0] e1_isr_cnt
+, output logic [5:0] e1_osr_cnt
+, output logic [15:0] e1_tmr
+, output logic e1_stalled
+, output logic [15:0] e1_matchv
+, output logic [15:0] e1_matchm
+, output logic e1_side_on
+, output logic [15:0] e1_side_pins
+, output logic e1_flags_illegal
 , output logic [7:0] out_uo
 , output logic [7:0] out_uio
 , output logic [7:0] out_uio_oe

@@ -3,9 +3,11 @@
 // merge (pinmux), the shared IRQ flags and IRQ_OUT, the SPI host (spi_target + regmap), and DMEM TDM. The
 // SRAM macros (per-engine IMEM, shared DMEM) are not instantiated here: their ports (`imem_*`, `dmem_*`)
 // are exposed so the top level can place the macros. `clear` is the synchronous reset from the top.
-// Shell: ports final for the vertical slice, logic arrives in R5/R6.
+// Shell: ports final for the vertical slice, logic arrives in R5/R6 (R3 added the pin merge and the engines'
+// pin input path: raw pins -> sync2 -> engines, P13-P15 fed back from the merged outputs).
 module chip #(
-    parameter int N_ENGINES = 2
+    parameter int N_ENGINES = 2,
+    parameter int FIFO_DEPTH = 2
 ) (
     input  logic                       clk,
 `ifdef POLYGLOT_SIM
@@ -54,7 +56,7 @@ module chip #(
   assign {h_cfg_we, h_cfg_eng, h_cfg_addr, h_cfg_wdata} = '0;
 `endif
 
-  logic [15:0]    pin_in_raw, pin_in_s;
+  logic [15:0]    pin_in_raw, pin_in_s, pin_fb;
   logic [7:0]     ui_in_s;
   logic [N*16-1:0] eng_out, eng_oe;
   logic [2:0]     uo_pins;
@@ -82,11 +84,11 @@ module chip #(
 
   pinmux #(.N(N)) u_pinmux (
       .eng_out(eng_out), .eng_oe(eng_oe), .ui_in_pins(ui_in[4:0]), .uio_in(uio_in),
-      .pin_in(pin_in_raw), .uio_out(uio_out), .uio_oe(uio_oe), .uo_pins(uo_pins));
+      .pin_in(pin_in_raw), .fb(pin_fb), .uio_out(uio_out), .uio_oe(uio_oe), .uo_pins(uo_pins));
 
   for (genvar e = 0; e < N; e++) begin : g_eng
-    engine #(.FIFO_DEPTH(4)) u_engine (
-        .clk(clk), .clear(clear), .pins_in(pin_in_s), .pins_out(eng_out[e*16+:16]),
+    engine #(.FIFO_DEPTH(FIFO_DEPTH)) u_engine (
+        .clk(clk), .clear(clear), .pins_in(pin_in_s | pin_fb), .pins_out(eng_out[e*16+:16]),
         .pins_oe(eng_oe[e*16+:16]), .irq_in(irq_flags), .irq_set(e_irq_set[e*8+:8]), .irq_clr(e_irq_clr[e*8+:8]),
         .imem_addr(imem_addr[e*isa_pkg::ISA_IMEM_AW+:isa_pkg::ISA_IMEM_AW]), .imem_q(imem_q[e*32+:32]),
         .cfg_we(e_cfg_we[e] | (h_cfg_we & (h_cfg_eng == 2'(e)))),
