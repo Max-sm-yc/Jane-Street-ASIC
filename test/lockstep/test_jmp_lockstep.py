@@ -6,26 +6,28 @@ from hypothesis import given, strategies as st
 from harness import LockstepMismatch, Stimulus, Vproc, run_lockstep
 from polyglot.asm import disassemble
 from polyglot.engine import EngineConfig
-from polyglot.fuzz import configs, programs, reg_writes, words
+from polyglot.fuzz import MIDRUN_REGS, R2_OPS, configs, programs, reg_writes, words
 from polyglot.isa import Cond, Instr, MovReg, Op, encode
 
 CYCLES = 2000
 _mask = st.sampled_from([0, 1, 2, 3, 3, 3])
-_clk = st.integers(0, CYCLES - 1)
 
 
 @st.composite
-def stimuli(draw) -> Stimulus:
+def stimuli(draw, cycles: int = CYCLES, reg_names=MIDRUN_REGS) -> Stimulus:
     """Host ctrl events, config writes at random times (mostly refused: the engine is running), and
-    halt -> write -> run episodes (accepted writes, divider re-created, wrap changed mid-program)."""
+    halt -> write -> run episodes (accepted writes, divider re-created, wrap changed mid-program).
+    ``reg_names`` restricts the registers written mid-run (default: all the RTL implements)."""
+    _clk = st.integers(0, cycles - 1)
+    reg_writes_ = reg_writes(reg_names)
     events = list(draw(st.lists(st.tuples(_clk, _mask, _mask, _mask, _mask), max_size=5)))
     cfg_events = [(clk, eng, *reg) for clk, eng, reg in
-                  draw(st.lists(st.tuples(_clk, st.integers(0, 1), reg_writes()), max_size=4))]
+                  draw(st.lists(st.tuples(_clk, st.integers(0, 1), reg_writes_), max_size=4))]
     for _ in range(draw(st.integers(0, 2))):
-        start, eng = draw(st.integers(0, CYCLES - 40)), draw(st.integers(0, 1))
+        start, eng = draw(st.integers(0, cycles - 40)), draw(st.integers(0, 1))
         gap1, gap2 = draw(st.integers(0, 6)), draw(st.integers(0, 6))
         events.append((start, 0, 1 << eng, 0, 0))                           # halt
-        for k, reg in enumerate(draw(st.lists(reg_writes(), min_size=1, max_size=2))):
+        for k, reg in enumerate(draw(st.lists(reg_writes_, min_size=1, max_size=2))):
             cfg_events.append((start + 1 + gap1 + k, eng, *reg))            # writes while halted
         events.append((start + 3 + gap1 + gap2, 1 << eng, 0, 0, 0))         # run again
     return Stimulus(run=draw(st.sampled_from([1, 2, 3, 3, 3])), events=tuple(events),
@@ -41,7 +43,7 @@ def _explain(e: LockstepMismatch, progs, cfgs, stim) -> AssertionError:
     return AssertionError(f"{e}\n\n{pasm}\n\n{cfg}\n{stim}")
 
 
-@given(progs=st.lists(programs(), min_size=2, max_size=2), cfgs=st.lists(configs(), min_size=2, max_size=2),
+@given(progs=st.lists(programs(R2_OPS), min_size=2, max_size=2), cfgs=st.lists(configs(), min_size=2, max_size=2),
        stim=stimuli())
 def test_jmp_loop_lockstep(progs, cfgs, stim):
     """Random NOP/JMP programs, dividers, wrap, run/halt/step/restart events, mid-run and halted config writes,
