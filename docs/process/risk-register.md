@@ -18,3 +18,5 @@ The controller reviews this at every gate and every judge review. Each risk has 
 | R12 | Write-up quality and stale claims hurt judging | Med / High | Notebook kept continuously; judge reviews flag stale text; docs sync after each gate | Each judge review | Dedicated write-up days Jan 13–16 |
 | R13 | Single point of failure: no submission rehearsal | Low / High | Dry-run submission (public repo checklist, GDS, precheck links) on Jan 10 | Jan 10 | — |
 | R14 | Gate-level sim gaps (only RTL verified) | Med / Med | GL suite on every v0/v1 tag; cocotb GL for protocols | v0-safe onward | — |
+| R15 | Sonnet rate-limit throughput (hit 3× on Dec 10) starves the RTL critical path | High / High | At most one heavy RTL agent, one harden and one light task at a time; ledger plus resume | Daily | Cut list items |
+| R16 | Clock choice breaks 10BASE-T timing (a non-integer clk per half-bit adds jitter) | Med / High | Clock decided only from FP3 path numbers, among 60/pipelined-60/40 | FP3 result | 40 MHz (drop USB FS) |
