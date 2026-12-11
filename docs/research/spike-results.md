@@ -391,3 +391,53 @@ The skeleton is a floor: +10..20 % for the unmodeled logic is likely (see Caveat
 3. **FIFO depth stays a build parameter, default 4** as ruled. Depth 2 is the reserve lever (-10.4k per engine) if a post-R3 budget check goes over.
 4. **N=2 baseline fits with lean (shared shifter) alone, with 3k margin on the +15 % estimate and 15k at depth 2.** The N=3 budget (≤90k) is **not reachable** with these structural cuts: even lean + depth 2 + latch storage totals 84-89k, or 97-103k with the +15 % growth. N=3 stays a stretch that needs a further spike (latch storage, shared CRC datapath) after the vertical slice. This is for the PM/judge, not decided here.
 5. Config storage as latches is the only large untapped lever (-20.9k per engine for CRC plus FIFO storage), with timing/test risk; propose a 1-day spike after R7, tracked in the risk register.
+
+## FP3 (go/no-go)
+
+Date 2026-12-10. Branch `fp3-spike` (from `fp2-spike` `07b9940`), flow LibreLane 3.1.0rc1, 8x4 tile, bay floorplan from FP2. **Verdict: N=2 with the lean engine (R0 baseline: one shared right-only funnel shifter, no X/Y shifters, FIFO depth 2) routes (DRT 0, LVS clean) and meets timing at 60 MHz (slow corner +0.03 ns at 16.67 ns, re-timed on the final SPEF). N=3 was not run: R0 showed it is unreachable.** The flow checker needs a longer clock to pass by itself, see "Clock" below.
+
+### Design under test
+`src/fp_top.v` NE=2: `imem0` (812.64, 3.78) FS, `imem1` (1262.24, 3.78) FS, `dmem` 512x32 (1262.24, 514.08) N; two `engine_skeleton` (2 CRC banks, local observability only), TDM DMEM slot = cycle mod 2. Placement blockages: sliver right of the macros (1678.88 to the core edge) and the bottom slot (1229.28 to 1262.24, y up to 122.56); harden 2 onward also the top slot (1229.28 to 1262.24, y 585.9 to 706.86). Harden 1 and 2 use the R0 baseline engine of FP2 (121k um2 yosys estimate); hardens 3 to 5 use `hw/area/engine_skeleton.v` of main `ab32f3e` with `SHARED_SHIFT_RO` and `FIFO_DEPTH 2` plus the `pc_next_o` output of the spike harness.
+
+### Per-harden table
+| | H1 | H2 | H3 | H4 | H5 |
+|---|---|---|---|---|---|
+| Engine | baseline (shifters, FIFO 4) | same | lean + FIFO 2 | lean + FIFO 2 | lean + FIFO 2 |
+| Routing layers | M2-M4 | **M1-M4** | M2-M4 | M2-M4 | M2-M4 |
+| GRT_ADJUSTMENT | 0.3 | 0.15 | 0.15 | 0.15 | 0.15 |
+| Post-GRT resizer / design repair | resizer on | both on | both on | both on | both on |
+| Setup / hold slack margins | default | hold 0.15 | hold 0.15, setup 0.5 | same | same |
+| CLOCK_PERIOD (flow) | 16.67 | 16.67 | 16.67 | 15.5 | 17.2 |
+| Stdcell um2 (final) | 389,123 | 392,224 | 337,223 | 337,159 | 337,223 |
+| GRT usage M1 / M2 / M3 / M4 | 0 / 53 / 58 / 19 % | 14 / 37 / 41 / 6 % | 0 / 33 / 37 / 2.5 % | same as H3 | same as H3 |
+| GRT overflow (sum) | about 1.7k (M3 1,566 to 1,686) | 0 | 0 | 0 | 0 |
+| DRT passes (violations) | 22.5k, 12.2k, 10.7k, 1.4k, then stalled at 700 to 1,000 for 60 passes | 22.7k, 12.6k, 11.7k, 681, 102, 24, 1, 1, 0 | 17.7k, 11.5k, 11.0k, 323, 3, 3, 0 | same | same |
+| DRT final | **1,941 errors** | 0 | 0 | 0 | 0 |
+| LVS | 15 errors | **3,882 errors** | clean | clean | clean |
+| Slow-corner setup at flow period | -3.19 | -0.79 | -0.295 | -1.14 (at 15.5) | +0.235 (at 17.2) |
+| Typ / fast setup | +4.29 / +8.68 | +5.83 / +9.70 | +6.11 / +9.85 | +5.14 / +8.80 | +6.64 / +10.38 |
+| Hold slow / typ / fast | 0.63 / 0.23 / **-0.055** | 0.71 / 0.36 / 0.155 | 0.70 / 0.34 / 0.143 | 0.70 / 0.34 / 0.143 | 0.70 / 0.34 / 0.143 |
+| Power-grid violations | n/a | 318 | 318 | 318 | 318 |
+| Result | fail (DRC, LVS, setup, hold) | fail (LVS, setup) | fail (setup -0.295) | fail at 15.5 (setup); **+0.03 at 16.67 re-timed** | **flow passes** |
+| CI gds / precheck / gl_test | not pushed | not pushed | not pushed | gds failed (setup at 15.5) | running when written (see FP3 follow-up) |
+
+Runs 1 to 5 took about 5 to 6 h each (DRT dominates, 1 to 2 min per pass after pass 3, about 10 min per pass with Metal1).
+
+### Findings
+- **The first-order problem was routing, and two cheap things fixed it.** GRT_ADJUSTMENT 0.3 to 0.15 raises M3 capacity from 221k to 275k tracks; with the 14 % smaller lean engine (final stdcell 389k to 337k um2, M3 usage 58 % to 37 %) global routing has zero overflow and DRT converges to 0 in 7 passes. The baseline engine at adjustment 0.3 (H1) ends with 1,941 DRC errors after 64 passes (it stalls at 700 to 1,000 from pass 4 on).
+- **H1 DRC hotspot:** 1,801 of 1,941 errors are Metal4 shorts, 1,871 of all errors are shorts: 765 against `core.dmem` (a signal on Metal4 inside the dmem footprint column x 1262 to 1266, y 590 to 604 and below), 924 against VPWR/VGND Metal4 stripes. All of them lie in x 1200 to 1700, y 500 to 700 (the left edge and top of dmem, where the glue logic sits in the free top-left corner and has to reach dmem's pins; 443 in the single 100x100 um bin at x 1500, y 600). Fix that worked: blockage over the top slot (x 1229 to 1262, y 585.9 to 706.86) plus the capacity of GRT 0.15.
+- **Metal1 as a routing layer (RT_MIN_LAYER Metal1) is not usable:** H2 closes DRT (0 violations, overflow 0, M1 14 % used) but **LVS fails with 3,882 errors**. In the extracted netlist `clk` is merged with VDD/VSS (netgen: every cell's VDD/VSS pins appear on net `clk`), i.e. a real short that DRT does not see. The likely cause is Metal1 pin access to the SRAM macros' Metal2 pin stubs: a V1 plus Metal1 landing pad overlaps the macro's own Metal1 inside its footprint (the LEF abstract has an OBS there, the GDS has real shapes, and magic extracts the GDS). Not diagnosed further. Precheck acceptance was therefore not tested. Without Metal1 DRT also closes, so the lever is not needed at this size.
+- **Placement regions:** LibreLane rc1 OpenROAD (26.4) global placement honours ODB regions (`dbRegion` + `dbGroup`, "Initialize Region" per group), but everything outside the fences becomes the top-level region (a fence set covering the whole die gives GPL-0301 utilization 173 %). The detailed-placement legalizer (negotiation legalizer) then leaves cells off-row next to the macros (DPL-0033 "Placed in rows check failed", 5 to 15 cells, always at x 1230 to 1265 beside imem1 and dmem), with fences over whole macros, with a bay-only fence and with extra blockages (4 attempts). Without fences the same cells legalize. Using fences needs the engine hierarchy kept in synthesis (`keep_hierarchy` on `engine_skeleton`: after flatten the cells have anonymous names). Fences were dropped; nothing in the results depends on them. The code is kept (`FP3_FENCES`, `odb_blockage.py --fence`).
+- **Resizer corners (rc1):** the post-GPL design repair, CTS and post-CTS timing steps already load all three STA corners (`RSZ_CORNERS` and `CTS_CORNERS` default to `STA_CORNERS`; `PNR_CORNERS` default is the typical corner only: global placement, global routing and the two STA steps use it). The post-GRT steps are off by default (`RUN_POST_GRT_RESIZER_TIMING`, `RUN_POST_GRT_DESIGN_REPAIR`); both were on from H1 on. Hold on the fast corner (-0.055 in H1) was fixed by `GRT_RESIZER_HOLD_SLACK_MARGIN` 0.15 (from 0.05): fast hold +0.143 to +0.155 since H2. The FP2 note "the resizer sees only the typical corner" was not right for the post-CTS steps; what is missing is routed parasitics for the slow corner during repair.
+
+### Clock and the slow-corner critical path
+- Critical path in all runs: `core.imem{0,1}/A_DOUT[9]` (SRAM clk-to-Q about 5.5 ns slow corner, 6.6 to 6.9 ns arrival) through the instruction decode into engine state flops. It is **not** the A_DOUT to A_ADDR fetch loop (that one has positive slack): the top 5 paths of H4 end at `_35138_`, `_35142_`, `_34167_`, `_34965_`, `_34966_` (engine state flops), all fed from `A_DOUT[9]` (the opcode bit with the largest fan-out). Logic depth after the SRAM is about 25 gates with 4 to 5 buffered fan-out stages at about 0.4 to 0.6 ns each in the slow corner.
+- H4 (flow period 15.5 ns, 1.17 ns tighter than the target) re-timed with OpenSTA on the final netlist and SPEF at 16.67 ns with the I/O delays scaled (20 %): **slow +0.030 ns, typical +6.31, fast +9.97; hold slow +0.695, typ +0.343, fast +0.143.** Reproduction check at 15.5 ns gives exactly the flow's -1.140. Top 5 slow setup slacks at 16.67: +0.030, +0.159, +0.617, +0.778, +0.867. Scripts and reports: `~/fpwork/keep_h4/sta_retime`.
+- The margin is thin (30 ps) and comes from repair luck: H3 with the identical netlist and a 16.67 ns flow period ends at -0.295 ns. Treat 16.67 ns as marginal with the skeleton; **17.2 ns (H5, 58 MHz) passes the flow checker with +0.235 ns**. A pipeline register on `A_DOUT[9]`'s fan-out (or registering the decoded opcode) is the fix for margin; with the real engine's decode the same path will exist.
+- CI uses the flow's `CLOCK_PERIOD`; the proof commit is H5 (17.2 ns), `info.yaml` keeps `clock_hz` 60 MHz.
+
+### Recommendation
+- **N=2 + 3 macros (imem0, imem1, dmem 512x32) with the lean + FIFO 2 engine is go.** Settings: RT_MIN_LAYER Metal2 (default), RT_MAX_LAYER Metal4, GRT_ADJUSTMENT 0.15, RUN_POST_GRT_RESIZER_TIMING and RUN_POST_GRT_DESIGN_REPAIR on, GRT_RESIZER_HOLD_SLACK_MARGIN 0.15, PL/GRT_RESIZER_SETUP_SLACK_MARGIN 0.5, bay floorplan with the three blockages, no fences, no Metal1. Flow CLOCK_PERIOD 17.2 until the decode path is pipelined; target 16.67 after that.
+- **Routable logic headroom (estimate, validated only at 337k um2):** M3 demand is 0.30 tracks per stdcell um2 (102,418 / 337,223) against 274,894 at adjustment 0.15. Closed at 37 % M3 usage. H1 failed DRT at 58 % (adjustment 0.3, M3 capacity 221,611), so a safe ceiling is about 50 % = 137k tracks = about **450k um2 of final stdcell area, i.e. about +110k um2 (+33 %) over the 337k of the lean skeleton** (final stdcell includes 48k of timing-repair buffers; the synthesized netlist was 278k). At 60 % M3 usage the ceiling would be about 550k. The first number is the one to plan with.
+- **N=3 stays out:** at this per-engine area (about 99.9k synthesized) the third engine plus a third IMEM does not fit the budget, as R0 found.
+- **Open:** (1) the 30 ps slow margin at 16.67 ns; (2) Metal1 LVS short is undiagnosed (do not enable `RT_MIN_LAYER` Metal1); (3) DRT takes 5 to 6 h per run locally with most of it in passes 0 to 3, plan CI runs accordingly; (4) the real engine's decode depth after the SRAM; (5) `test` CI job fails on the spike branches (cocotb RTL tests do not match the spike harness), not a flow issue.
