@@ -162,7 +162,7 @@ def test_regmap_reset_values_match_host_md(pkg):
     """Independent hand-written cross-check against docs/host.md (catches a wrong model default)."""
     v, _, _ = pkg
     assert v["REG_E_SHIFT_RST"] == 0x00202003
-    assert v["REG_E_FIFO_RST"] == 4
+    assert v["REG_E_FIFO_RST"] == 2
     assert v["REG_E_DIV_RST"] == 1
     assert v["REG_E_CRC_A_CTL_RST"] == 0x20 and v["REG_E_CRC_B_CTL_RST"] == 0x20
     assert v["REG_E_WRAP_RST"] == 0xFF00

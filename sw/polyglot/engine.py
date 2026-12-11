@@ -18,13 +18,9 @@ from .engine_line import LinePort
 from .engine_ops import (M32, MATCH_MASK, NPINS, TMR_MAX, EngineOps, _mask,
                          _rev32)
 from .isa import (IMEM_DEPTH, CfgSel, Cond, CrcOp, InSrc, Instr, MovOp, MovReg,
-                  OutDst, SetDst, SetrDst, WaitSrc, check_reserved, decode)
+                  Op, OutDst, SetDst, SetrDst, WaitSrc, check_reserved, decode)
 
 FIFO_DEPTHS = (2, 4)
-
-
-class IllegalInstruction(Exception):
-    """Reserved encoding reached the engine."""
 
 
 @dataclass
@@ -50,7 +46,7 @@ class EngineConfig:
     in_shift_right: bool = True
     out_shift_right: bool = True
     resync: int = 0  # initial CFG RESYNC imm (P6b)
-    fifo_depth: int = 4  # words in each of rx/tx FIFO: 2 or 4
+    fifo_depth: int = 2  # words in each of rx/tx FIFO: 2 or 4 (default 2: R0 area ruling)
     wrap_bottom: int = 0  # ISA v1.2 hardware wrap
     wrap_top: int = 255
     wrap_en: bool = False
@@ -110,6 +106,7 @@ class Engine(EngineOps):
         self.line = LinePort(c.coder_tx.to_cfg(), c.coder_rx.to_cfg())
         self.flags = self.line.flags
         self.flags["overflow"] = False
+        self.flags["illegal"] = False  # sticky: a reserved encoding was executed as a NOP
         self.resync_imm = c.resync
 
     def _calc_smask(self) -> None:
@@ -265,11 +262,16 @@ class Engine(EngineOps):
         inj = self._exec_word is not None
         if inj and not self._inj_started:
             self._inj_started, self.stalled = True, False
+        raw = self._exec_word if inj else self.imem[self.pc]
         try:
-            i = decode(self._exec_word if inj else self.imem[self.pc])
+            i = decode(raw)
             check_reserved(i)
-        except ValueError as e:
-            raise IllegalInstruction(f"pc={self.pc}: {e}") from None
+        except ValueError:
+            # reserved encoding: sticky `illegal` flag, then exactly `MOV Y,Y` with the word's own delay and
+            # side fields (so side-set, delay and the pc step behave like a NOP; an EXEC word leaves pc alone)
+            self.flags["illegal"] = True
+            i = Instr(Op.MOV, delay=raw >> 22 & 31, side=raw >> 18 & 15,
+                      args=dict(dst=MovReg.Y, op=0, src=MovReg.Y))
         sc = self.cfg.side_count
         if sc and not self.stalled:
             self._side_on = True

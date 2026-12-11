@@ -108,7 +108,7 @@ def test_high_rate_rx_ring_throughput_one_word_per_n_plus_1(n):
     for _ in range(100):
         prog += [I(Op.ADD, dst=0, use_reg=0, imm=1), I(Op.IN, src=InSrc.X, count=0)]
     prog.append(jmp(Cond.ALWAYS, 0))
-    cfgs = [EngineConfig(autopush=True, push_thresh=32)] + [EngineConfig() for _ in range(n - 1)]
+    cfgs = [EngineConfig(autopush=True, push_thresh=32, fifo_depth=4)] + [EngineConfig() for _ in range(n - 1)]
     c = Chip(cfgs, [prog] + [[]] * (n - 1), n_engines=n)
     c.set_ring(0, "rx", 0, 100)
     c.step()

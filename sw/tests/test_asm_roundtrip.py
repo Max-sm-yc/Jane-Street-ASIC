@@ -3,6 +3,7 @@ import json
 import random
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -136,7 +137,8 @@ def test_uart_tx_integration():
     p0 = assemble(src)                          # P14 = uo_out[4]
     p1 = assemble(src, defines={"PIN": 13})     # P13 = uo_out[3]
     assert p0.config.out_base == 14 and p1.config.out_base == 13
-    chip = Chip([p0.config, p1.config], [p0.words, p1.words], n_engines=2, f_clk=60_000_000)
+    chip = Chip([replace(p0.config, fifo_depth=4), replace(p1.config, fifo_depth=4)], [p0.words, p1.words],
+                n_engines=2, f_clk=60_000_000)
     msg0, msg1 = [0x55, 0xA3, 0x00, 0xFF], [0x31, 0x80]
     for b in msg0:
         chip.push_tx(0, b)

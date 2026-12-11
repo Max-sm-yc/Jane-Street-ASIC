@@ -28,6 +28,7 @@ def cfg_rx(imm):
 def eng(prog, **cfg):
     # park pc on a self-jump after the program so it never re-executes
     halt = I(Op.JMP, cond=Cond.ALWAYS, target=len(prog))
+    cfg.setdefault("fifo_depth", 4)  # these tests assume depth 4 (the model default is 2)
     cfg.setdefault("crc_a", CRC16_USB)
     return Engine(EngineConfig(**cfg), list(prog) + [halt])
 
@@ -525,7 +526,7 @@ def _rx_prog():
 def _packet(data):
     tx = Engine(EngineConfig(div_int=5, coder_tx=USB, out_base=0, crc_a=CRC16_USB), _tx_prog())
     rx = Engine(EngineConfig(div_int=5, coder_rx=USB, in_base=0, autopush=True,
-                             push_thresh=8, coder_tx=USB, crc_a=CRC16_USB), _rx_prog())
+                             push_thresh=8, coder_tx=USB, crc_a=CRC16_USB, fifo_depth=4), _rx_prog())
     tx.tx_fifo.extend([0x80, data])  # SYNC (LSB first: 0000_0001) and payload
     wire, slots = 0b01, []
     for _ in range(1500):

@@ -52,7 +52,7 @@ E_REGS = {
 }
 RO = {"TX_RING_HEAD", "TX_RING_TAIL", "RX_RING_HEAD", "RX_RING_TAIL", "PC", "STATE",
       "TX_RING_COUNT", "RX_RING_COUNT"}
-FLAG_BITS = ("line_ovf", "line_unf", "stuff_err", "line_err", "overflow")
+FLAG_BITS = ("line_ovf", "line_unf", "stuff_err", "line_err", "overflow", "illegal")
 
 # plain bit-field registers: offset -> [(EngineConfig field, lsb, width)]
 SIMPLE = {

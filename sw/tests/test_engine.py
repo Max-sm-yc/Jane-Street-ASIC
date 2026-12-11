@@ -4,7 +4,7 @@ import pytest
 
 from polyglot.coder import CoderConfig, Enc
 from polyglot.crc import CRC5_USB, CRC16_USB
-from polyglot.engine import Engine, EngineConfig, IllegalInstruction
+from polyglot.engine import Engine, EngineConfig
 from polyglot.isa import (CfgSel, Cond, CrcOp, Instr, MovOp, MovReg, Op,
                           OutDst, SetDst, SetrDst, WaitSrc, decode, encode)
 
@@ -16,6 +16,7 @@ def I(opc, /, delay=0, side=0, **args):
 
 
 def eng(prog, **cfg):
+    cfg.setdefault("fifo_depth", 4)  # most FIFO tests are about depth 4 (the model default is 2)
     cfg.setdefault("crc_a", CRC16_USB)
     cfg.setdefault("crc_b", CRC5_USB)
     return Engine(EngineConfig(**cfg), prog)
@@ -37,7 +38,7 @@ def test_reset_defines_all_state():
         pins_out=0, pins_oe=0, stalled=False, delay_left=0, ltx_cnt=0,
         lrx_cnt=0, crc_reg_a=CRC16_USB.init, crc_reg_b=CRC5_USB.init, acc=0, tx_fifo=(), rx_fifo=(),
         flags=dict(overflow=False, line_ovf=False, stuff_err=False,
-                   line_err=False, line_unf=False),
+                   line_err=False, line_unf=False, illegal=False),
         irq_set=0, irq_clr=0, matchv=0, matchm=0, crc_en=False, crc_bank=0,
         side_on=False, side_pins=0, coder_tx_imm=0, coder_rx_imm=0,
         resync_imm=0, line_tx_en=False, force_imm=0, line_rx_en=False,
@@ -349,7 +350,8 @@ def test_fifo_depth_2_blocking_push_stalls_after_two():
     assert len(e.rx_fifo) == 2 and not e.stalled
     with pytest.raises(ValueError):
         EngineConfig(fifo_depth=3)
-    assert EngineConfig().fifo_depth == 4
+    assert EngineConfig().fifo_depth == 2
+    assert EngineConfig(fifo_depth=4).fifo_depth == 4
 
 
 def test_nonblocking_push_full_sets_overflow():
@@ -631,12 +633,33 @@ def test_illegal_instruction():
         for n, wd in FIELDS[op]:
             pos -= wd
             w |= args.get(n, 0) << pos
-        e = Engine(EngineConfig(), [w])
-        with pytest.raises(IllegalInstruction):
-            run(e, 1)
-    e = Engine(EngineConfig(), [31 << 27])  # op > 16
-    with pytest.raises(IllegalInstruction):
-        run(e, 1)
+        _check_illegal(w)
+    _check_illegal(31 << 27)  # op > 16
+    _check_illegal(17 << 27 | 3 << 22 | 0b1010 << 18)  # reserved opcode keeps its own delay and side
+
+
+def _check_illegal(w):
+    """A reserved word: sticky `illegal`, then exactly MOV Y,Y with the word's own delay and side."""
+    delay, side = w >> 22 & 31, w >> 18 & 15
+    prog = [setx(5), I(Op.SET, dst=SetDst.Y, imm=7), w, setx(9)]
+    e = eng(prog, side_count=4, side_base=2)
+    run(e, 2)
+    assert not e.flags["illegal"]
+    run(e, 1)  # the illegal word runs on tick 3
+    assert e.flags["illegal"] and e.pc == 3 and e.delay_left == delay and not e.stalled
+    assert e.x == 5 and e.y == 7 and e.snapshot()["side_pins"] == side << 2
+    run(e, delay)
+    assert e.x == 5 and e.pc == 3
+    run(e, 1)
+    assert e.x == 9 and e.flags["illegal"]  # sticky
+
+
+def test_illegal_flag_is_cleared_by_host_w1c_and_reset():
+    e = eng([31 << 27])
+    run(e, 1)
+    assert e.flags["illegal"]
+    e.reset()
+    assert not e.flags["illegal"]
 
 
 def test_divider_3_ticks_every_3_clks():

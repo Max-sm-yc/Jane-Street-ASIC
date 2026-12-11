@@ -170,3 +170,5 @@ host_rvalid
 host_rq_n
 host_rq_ok_n
 host_rd_pend
+e0_flags_illegal
+e1_flags_illegal

@@ -12,7 +12,7 @@ from spi_helpers import NS, eng_base, make
 
 # reset values of every engine register (offset name -> value), N independent
 RESET = {"DIV": 1, "PIN_IN": 0, "PIN_OUT": 0, "PIN_SET": 0, "PIN_SIDE": 0, "SHIFT": 0x00202003,
-         "FIFO": 4, "RESYNC": 0, "CODER_TX": 0, "CODER_RX": 0,
+         "FIFO": 2, "RESYNC": 0, "CODER_TX": 0, "CODER_RX": 0,
          "CRC_A_CTL": 0x20, "CRC_A_POLY": 0, "CRC_A_INIT": 0, "CRC_A_XOROUT": 0,
          "CRC_A_RESIDUE": 0, "CRC_B_CTL": 0x20, "CRC_B_POLY": 0, "CRC_B_INIT": 0,
          "CRC_B_XOROUT": 0, "CRC_B_RESIDUE": 0, "WRAP": 0xFF00,
@@ -64,7 +64,7 @@ PATTERN = {
     "PIN_SIDE": (0x020E, dict(side_base=14, side_count=2)),
     "SHIFT": (0x0010050C, dict(in_shift_right=False, out_shift_right=False, autopush=True,
                                  autopull=True, push_thresh=5, pull_thresh=16)),
-    "FIFO": (2, dict(fifo_depth=2)),
+    "FIFO": (4, dict(fifo_depth=4)),
     "RESYNC": (0x13, dict(resync=0x13)),
     "WRAP": (0x0001_0A03, dict(wrap_bottom=3, wrap_top=10, wrap_en=True)),
 }

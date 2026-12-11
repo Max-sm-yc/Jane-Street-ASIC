@@ -2,6 +2,7 @@
 import pytest
 
 from polyglot.chip import Chip
+from polyglot.engine import EngineConfig
 from polyglot.regmap import ID, VERSION
 from polyglot.host import SpiHost
 from spi_helpers import DIVS, NS, make
@@ -136,7 +137,7 @@ def test_dmem_address_is_16_bit_and_wraps_to_dmem_words(n):
 
 @NS
 def test_tx_push_and_rx_pop_fifo_mode(n):
-    c, h = make(n)
+    c, h = make(n, cfgs=[EngineConfig(fifo_depth=4) for _ in range(n)])
     h.tx_push(0, [1, 2, 3])
     assert list(c.engines[0].tx_fifo) == [1, 2, 3]
     c.engines[1].rx_fifo.extend([10, 20, 30])   # test setup only (engine-side state)

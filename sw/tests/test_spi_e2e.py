@@ -1,4 +1,5 @@
 """P7c end to end: everything over the SPI pins."""
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -49,7 +50,7 @@ def test_uart_tx_load_configure_start_run_over_spi(n, div):
     c, h = make(n, div)
     h.trace = []
     h.load_program(0, prog.words)
-    h.configure(0, prog.config)
+    h.configure(0, replace(prog.config, fifo_depth=4))  # the host pushes 4 words at once
     h.start(1)
     h.tx_push(0, [0x55, 0x41, 0x00, 0xFF])
     h.idle(4 * 11 * BIT)

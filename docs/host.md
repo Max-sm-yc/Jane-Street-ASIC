@@ -125,7 +125,7 @@ All registers are 32 bits. Reserved bits read 0. Writing them is ignored, except
 | 0x0C | PIN_SET | 32 | R/W | 0x00000000 | [3:0] set_base, [12:8] set_count (0..16) |
 | 0x10 | PIN_SIDE | 32 | R/W | 0x00000000 | [3:0] side_base, [12:8] side_count (0..16) |
 | 0x14 | SHIFT | 32 | R/W | 0x00202003 | [0] in_shift_right, [1] out_shift_right, [2] autopush, [3] autopull, [13:8] push_thresh (1..32), [21:16] pull_thresh (1..32) |
-| 0x18 | FIFO | 32 | R/W | 0x00000004 | [2:0] fifo_depth (2 or 4) |
+| 0x18 | FIFO | 32 | R/W | 0x00000002 | [2:0] fifo_depth (2 or 4) |
 | 0x1C | RESYNC | 32 | R/W | 0x00000000 | [4:0] initial CFG RESYNC imm; write rebuilds the LINE port |
 | 0x20 | CODER_TX | 32 | R/W | 0x00000000 | [10:0] initial CFG CODER_TX imm (no line_tx_en bit); write rebuilds the LINE port |
 | 0x24 | CODER_RX | 32 | R/W | 0x00000000 | [10:0] initial CFG CODER_RX imm (no line_rx_en bit); write rebuilds the LINE port |
@@ -150,7 +150,7 @@ All registers are 32 bits. Reserved bits read 0. Writing them is ignored, except
 | 0x70 | RX_RING_TAIL | 32 | RO | 0x00000000 | [15:0] next word the engine writes |
 | 0x74 | RX_DEST | 32 | R/W | 0x0000000F | [3:0] 0xF = own RX ring/FIFO, j = chain to engine j (j != self, < N) |
 | 0x78 | PC | 32 | RO | 0x00000000 | [7:0] program counter |
-| 0x7C | FLAGS | 32 | R/W1C | 0x00000000 | W1C: [0] line_ovf, [1] line_unf, [2] stuff_err, [3] line_err, [4] overflow (any time) |
+| 0x7C | FLAGS | 32 | R/W1C | 0x00000000 | W1C: [0] line_ovf, [1] line_unf, [2] stuff_err, [3] line_err, [4] overflow, [5] illegal (any time) |
 | 0x80 | STATE | 32 | RO | 0x00000000 | [0] running, [1] stalled, [2] exec_pending |
 | 0x84 | TX_RING_COUNT | 32 | RO | 0x00000000 | words in the TX ring |
 | 0x88 | RX_RING_COUNT | 32 | RO | 0x00000000 | words in the RX ring |

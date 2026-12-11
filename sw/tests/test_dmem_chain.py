@@ -94,7 +94,7 @@ def test_engine_chain_loopback_integrity(n, ring):
 def test_rx_ring_captures_1518_byte_frame(n):
     frame = [(31 * i + 7) & 0xFF for i in range(1518)] + [0, 0]  # padded to 380 words
     cap = [I(Op.IN, src=InSrc.PINS, count=8), jmp(Cond.ALWAYS, 0)]
-    cfg = EngineConfig(in_base=0, autopush=True, push_thresh=32)
+    cfg = EngineConfig(in_base=0, autopush=True, push_thresh=32, fifo_depth=4)
     cfgs = [cfg] + [EngineConfig() for _ in range(n - 1)]
     c = Chip(cfgs, [cap] + [[]] * (n - 1), n_engines=n)
     c.set_ring(0, "rx", 16, 380)
@@ -121,7 +121,7 @@ def test_rx_ring_overflow_backpressure_no_corruption(n):
     (blocking autopush never sets `overflow`), the ring is never overwritten."""
     stream = [(31 * i + 7) & 0xFF for i in range(1540)]
     cap = [I(Op.IN, src=InSrc.PINS, count=8), jmp(Cond.ALWAYS, 0)]
-    cfg = EngineConfig(in_base=0, autopush=True, push_thresh=32)
+    cfg = EngineConfig(in_base=0, autopush=True, push_thresh=32, fifo_depth=4)
     cfgs = [cfg] + [EngineConfig() for _ in range(n - 1)]
     c = Chip(cfgs, [cap] + [[]] * (n - 1), n_engines=n)
     c.set_ring(0, "rx", 16, 380)
